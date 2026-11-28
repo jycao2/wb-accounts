@@ -736,6 +736,56 @@ class DashboardServer(ThreadingHTTPServer):
         self.token = token
 
 
+TRAE_SCRIPT = Path(__file__).resolve().parent / "trae_switch.py"
+
+TRAE_ARGV = {
+    "trae_list": ["list"],
+    "trae_status": ["status"],
+    "trae_open": ["open"],
+}
+
+
+def run_tool(action: str, params: dict) -> dict:
+    """调用 trae_switch.py（TRAE 适配层），返回结构与 run_cli 一致。"""
+    argv = [sys.executable, str(TRAE_SCRIPT)]
+    if action == "trae_credits":
+        argv += ["credits", str(params.get("id") or "current")]
+    elif action == "trae_checkin":
+        argv += ["checkin", str(params.get("id") or "current"),
+                 "claim" if params.get("op") == "claim" else "status"]
+    elif action == "trae_capture":
+        argv += ["capture"]
+        if params.get("label"):
+            argv += ["--label", str(params["label"])]
+    elif action == "trae_switch":
+        argv += ["switch", str(params.get("id") or "current")]
+        if params.get("close_running"):
+            argv.append("--close-running")
+        if params.get("relaunch"):
+            argv.append("--relaunch")
+    elif action == "trae_rename":
+        argv += ["rename", str(params.get("id") or ""), str(params.get("label") or "未命名")]
+    elif action == "trae_remove":
+        argv += ["remove", str(params.get("id") or "")]
+    elif action in TRAE_ARGV:
+        argv += TRAE_ARGV[action]
+    else:
+        return {"ok": False, "error": "未知 TRAE 操作：%s" % action}
+    argv.append("--json")
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=90)
+        raw = redact((r.stdout or "").strip() or (r.stderr or "").strip())
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "TRAE 操作超时"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"ok": False, "error": raw[:300] or "无输出"}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "wb-accounts-dashboard/" + VERSION
     sys_version = ""
@@ -874,6 +924,9 @@ class Handler(BaseHTTPRequestHandler):
                 aid, sync_tasks=bool((params or {}).get("sync_tasks")),
                 sync_selection=(params or {}).get("sync_selection"),
                 sync_overwrite=bool((params or {}).get("sync_overwrite"))))
+            return
+        if action.startswith("trae_"):
+            self._json(200, run_tool(action, params or {}))
             return
         if action == "sync_plan":
             # 任务同步选择列表：当前登录号的存活会话（只读，供勾选）

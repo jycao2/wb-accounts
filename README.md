@@ -31,6 +31,7 @@ wb-accounts 把每个号的**登录态快照**和**令牌通道**管理起来：
 | **可视化面板** | 纯本机网页（`127.0.0.1:8765`），看余额/签到/切换/续期，含使用手册 |
 | **签到领积分** | 面板一键签到（依赖的 `workbuddy-daily-claim` 已内置在 `vendor/`，安装脚本一起装好），幂等、可批量 |
 | **一键切换** | 关客户端 → 写登录态 → 校验 → 自动重开；可选把当前号的任务一起带过去 |
+| **TRAE 多账号** | 同一套能力覆盖 TRAE 桌面端（CN / 国际版 / SOLO CN）：登记、切换、查积分、每日签到 |
 | **环境自检** | `doctor` 一条命令查清哪里没配好 |
 
 ![本地可视化面板](docs/images/panel.png)
@@ -128,6 +129,30 @@ python scripts\wb_accounts.py capture --label 主号
 所以换浏览器、清缓存都不会看到 403。浏览器记住 cookie 后，也可以直接访问
 <http://127.0.0.1:8765>。
 
+## TRAE 多账号（1.3.0 新增）
+
+同一套思路也适配了 TRAE 桌面端（Trae CN / 国际版 / TRAE SOLO CN）。面板里有独立卡片，
+CLI 用法：
+
+```bat
+:: 看当前 TRAE 登的是谁（自动探测变体）
+python scripts\trae_switch.py status
+
+:: 在 TRAE 登录 A 号后登记，再登录 B 号再登记一次
+python scripts\trae_switch.py capture --label 主号
+
+:: 一键切换（退出客户端 → 只替换登录键 → 回读核验 → 自动重启）
+python scripts\trae_switch.py switch trae-XXXXXXXX --close-running --relaunch
+
+:: 查积分 / 每日签到（国内版，官方 Cloud-IDE-JWT 鉴权）
+python scripts\trae_switch.py credits current
+python scripts\trae_switch.py checkin current status
+python scripts\trae_switch.py checkin current claim
+```
+
+边界：登录信封（iCubeAuthInfo）只在本机解密，快照 DPAPI 加密落盘；不实现令牌刷新，
+凭据过期后回 TRAE 客户端重新登录再 capture；一个设备号每天只能签一个账号。
+
 ## 常用命令
 
 ```bat
@@ -173,6 +198,7 @@ wb-accounts/
 │  ├─ wb_crypto.py          # DPAPI 密封 / 只读解密
 │  ├─ recover_atrest.py     # atRestSecretKey 一次性引导（读客户端自身内存）
 │  ├─ sync_tasks.py         # 切换时复制任务数据（可选）
+│  ├─ trae_switch.py        # TRAE 桌面端适配层（登记 / 切换 / 积分 / 签到）
 │  ├─ grab_web_cred.js      # 网页授权窗口（Playwright，可选）
 │  └─ atrest_hunt.py / atrest_cdp.py   # 备用密钥定位工具
 ├─ bin/                     # 双击即用的启动器（.vbs / .cmd）

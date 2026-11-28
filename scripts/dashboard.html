@@ -204,6 +204,17 @@ border-radius:9px;padding:11px 16px;font-size:13px;box-shadow:0 8px 30px #0008;d
     </section>
 
     <section class="card">
+      <h2>TRAE 多账号 <small id="trae-sub">切换 / 积分 / 签到</small></h2>
+      <div class="stack" id="trae-accounts"><div class="empty">加载中…</div></div>
+      <div class="row">
+        <button id="trae-cap-btn">登记 TRAE 当前登录</button>
+        <button id="trae-refresh-btn">刷新</button>
+      </div>
+      <div class="sub" style="margin-top:9px">在 TRAE 客户端登录 A 号 → 点「登记」；再登录 B 号 → 再点「登记」。
+      之后在列表里一键切换（会先退出 TRAE 客户端再写入登录态）。快照加密存在本机，绑定当前 Windows 用户。</div>
+    </section>
+
+    <section class="card">
       <h2>最近一次执行 <small>命令与脱敏结果</small></h2>
       <div class="console">
         <div class="tools"><button class="mini" data-act="copy-out">复制结果</button></div>
@@ -1152,6 +1163,106 @@ document.addEventListener('click', async ev => {
   }
 });
 $('cmd-id').addEventListener('change', renderCommands);
+
+// ════════ TRAE 多账号 ════════
+let traeList = [];
+const traeState = {}; // id -> {credits, checkin, loading}
+
+function traeCard(a){
+  const st = traeState[a.id] || {};
+  const info = [];
+  info.push(a.region ? '区域 ' + esc(a.region) : '');
+  info.push(a.refresh_expired_at ? '凭据至 ' + esc(String(a.refresh_expired_at).slice(0, 10)) : '');
+  if (st.credits != null) info.push('余额 <b>' + esc(st.credits) + '</b>');
+  if (st.checkin != null) info.push(st.checkin ? '今日已签' : '今日未签');
+  const btn = (label, attrs, dis) =>
+    '<button class="mini" data-trae="' + attrs + '" data-tid="' + a.id + '"' +
+    (dis ? ' disabled' : '') + '>' + label + '</button>';
+  return '<div class="acc"><div class="acc-h"><b>' + esc(a.label) + '</b>' +
+    (a.current ? '<span class="tag">当前</span>' : '') +
+    '<span class="tag dim">' + esc(a.id) + '</span></div>' +
+    '<div class="acc-m">' + (info.filter(Boolean).join(' · ') || '&nbsp;') + '</div>' +
+    '<div class="row">' +
+    btn('查积分', 'credits') +
+    btn(st.checkin ? '已签' : '签到', 'checkin', st.checkin === true) +
+    btn('切换到此号', 'switch') +
+    btn('重命名', 'rename') + btn('移除', 'remove') +
+    '</div></div>';
+}
+
+function renderTrae(){
+  const box = $('trae-accounts');
+  $('trae-sub').textContent = traeList.length ? (traeList.length + ' 个') : '切换 / 积分 / 签到';
+  if (!traeList.length){
+    box.innerHTML = '<div class="empty">还没有登记 TRAE 账号。<br>在 TRAE 客户端登录后点下方「登记 TRAE 当前登录」。</div>';
+    return;
+  }
+  box.innerHTML = traeList.map(traeCard).join('');
+  box.querySelectorAll('[data-trae]').forEach(b => {
+    b.onclick = async () => {
+      const id = b.dataset.tid, op = b.dataset.trae, acc = traeList.find(x => x.id === id);
+      if (op === 'credits'){
+        b.disabled = true;
+        const r = await act('trae_credits', {id});
+        b.disabled = false;
+        const d = r.data || {};
+        if (d.ok){
+          st2(id).credits = d.balance != null ? d.balance : (d.consumed + '/' + d.quota);
+          if (r.data.usage_summary || d.quota != null) st2(id).credits =
+            (d.balance != null ? d.balance : '—') + '（已用 ' + d.consumed + '/' + d.quota + '）';
+        } else st2(id).credits = null;
+        return renderTrae();
+      }
+      if (op === 'checkin'){
+        b.disabled = true;
+        const r = await act('trae_checkin', {id, op: 'claim'});
+        b.disabled = false;
+        const d = r.data || {};
+        st2(id).checkin = !!d.checked_in;
+        return renderTrae();
+      }
+      if (op === 'switch'){
+        const go = await askDlg({title: '切换 TRAE 到「' + acc.label + '」？',
+          body: '会先退出正在运行的 TRAE 客户端，写入该号登录态后再自动重启。切换前会自动备份现场登录态（加密）。确认继续？',
+          okText: '退出并切换'});
+        if (!go) return;
+        await act('trae_switch', {id, close_running: true, relaunch: true});
+        return refreshTrae();
+      }
+      if (op === 'rename'){
+        const name = prompt('新名称：', acc.label);
+        if (!name) return;
+        await act('trae_rename', {id, label: name});
+        return refreshTrae();
+      }
+      if (op === 'remove'){
+        const go = await askDlg({title: '移除 TRAE 账号 ' + acc.label + '？',
+          body: '只删除本机保险库里的快照，不影响 TRAE 官方账号。', okText: '移除'});
+        if (!go) return;
+        await act('trae_remove', {id});
+        return refreshTrae();
+      }
+    };
+  });
+}
+
+function st2(id){ return traeState[id] || (traeState[id] = {}); }
+
+async function refreshTrae(){
+  const r = await act('trae_list');
+  traeList = (r.status === 200 && r.data && r.data.ok && r.data.accounts) || [];
+  renderTrae();
+}
+
+$('trae-cap-btn').onclick = async () => {
+  const name = prompt('给这个 TRAE 账号起个名字（例如：主号 / 小号A）：', '');
+  if (!name) return;
+  await act('trae_capture', {label: name});
+  await refreshTrae();
+};
+$('trae-refresh-btn').onclick = refreshTrae;
+refreshTrae();
+
 load();
 </script>
 </body>

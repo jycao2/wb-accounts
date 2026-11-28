@@ -2,6 +2,20 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.3.0 — 2026-11-28
+
+### 新增
+
+- **TRAE 桌面端多账号支持**（新模块 `scripts/trae_switch.py` + 面板「TRAE 多账号」卡片）：
+  - 支持变体：Trae CN / Trae 国际版 / TRAE SOLO CN（自动探测数据目录与可执行文件）
+  - `capture`：把当前 TRAE 登录态存入保险库（DPAPI 加密，绑定当前 Windows 用户）
+  - `switch`：退出客户端 → 只替换 storage.json 的登录键 → 回读核验 → 自动重启；
+    失败自动回滚现场登录态；带加密备份
+  - `credits` / `checkin`：官方 `Cloud-IDE-JWT` 鉴权，v2 积分余额与每日签到（国内版）；
+    凭据过期（1001/1002）会明确提示回客户端重新登录
+  - 自研纯标准库 AES-128-CBC 解密 iCubeAuthInfo 信封（识别账号 / 有效期，不依赖第三方）
+  - 边界：不实现 OAuth/令牌刷新；一个设备号每天只能签一个账号；签到请求只发官方域名
+
 ## 1.2.0 — 2026-11-16
 
 ### 新增
