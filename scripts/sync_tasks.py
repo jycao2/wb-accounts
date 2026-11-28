@@ -100,11 +100,16 @@ def _copy_body(src: Path, dst: Path, old_id: str, new_id: str) -> int:
 
 
 def sync_copy(home: Path, from_uid: str, to_uid: str, selection: list[str] | None = None,
-              ledger_path: Path | None = None, progress=None) -> dict:
+              ledger_path: Path | None = None, progress=None,
+              overwrite: bool = False) -> dict:
     """复制 from_uid 的任务到 to_uid 名下。selection=None 表示全部存活会话。
 
     home: 保险库 HOME（wb-accounts 目录），据其定位 ../workbuddy.db、../projects 等。
-    返回 {"ok":bool, sessions, spaces, bytes, skipped, failed, backup}。
+    overwrite=False（默认）：ledger 里已同步过的会话直接跳过（不覆盖）。
+    overwrite=True：把旧副本软删除（deleted_at=当前毫秒，正文文件保留可找回），
+    然后重新复制一份最新内容，ledger 指向新副本 —— 用于「同步后又聊了几句，
+    想把目标号的副本刷成最新」的场景。
+    返回 {"ok":bool, sessions, spaces, bytes, skipped, failed, backup, overwritten}。
     """
     def note(*a):
         (progress or _logs)(*a)
@@ -146,19 +151,37 @@ def sync_copy(home: Path, from_uid: str, to_uid: str, selection: list[str] | Non
                 missing = want - {r["id"] for r in rows}
                 if missing:
                     note("警告：%d 个所选会话不存在或不属于当前账号，已忽略" % len(missing))
-            # 幂等过滤：账本里已同步过的直接跳过（分组复制只看真正要复制的那批）
+            # 幂等过滤：账本里已同步过的，默认直接跳过；覆盖模式则记下旧副本
+            # （先软删除再重拷最新内容），并把该会话放回待复制队列。
             pending, skip_n = [], 0
+            stale_copies: list[str] = []
             for r in rows:
-                if ledger.get("%s>%s:%s" % (from_uid, to_uid, r["id"])):
+                rec = ledger.get("%s>%s:%s" % (from_uid, to_uid, r["id"]))
+                if rec and not overwrite:
                     skip_n += 1
                 else:
+                    if rec and isinstance(rec.get("new_id"), str) and rec["new_id"]:
+                        stale_copies.append(rec["new_id"])
                     pending.append(r)
             rows = pending
             total = len(rows)
             if not rows:
                 note("没有需要复制的内容（待同步 %d，已同步过跳过 %d）" % (0, skip_n))
                 return {"ok": True, "sessions": 0, "spaces": 0, "bytes": 0,
-                        "skipped": skip_n, "failed": [], "backup": str(bpath)}
+                        "skipped": skip_n, "failed": [], "backup": str(bpath),
+                        "overwritten": 0}
+
+            # 2) 覆盖模式：先把旧副本软删除（不删正文文件，误操作可找回）
+            overwritten = 0
+            if stale_copies:
+                now_ms = int(time.time() * 1000)
+                for oid in stale_copies:
+                    cur.execute("update sessions set deleted_at=? "
+                                "where id=? and user_id=? and deleted_at is null",
+                                (now_ms, oid, to_uid))
+                con.commit()
+                overwritten = len(stale_copies)
+                note("覆盖模式：已把 %d 条旧副本标记删除（软删除，正文文件保留）" % overwritten)
 
             # 2) 复制被选中会话引用到的工作区分组（spaces + space_folders）
             #    目标号已有同名分组时复用，避免重复同步产生重复分组
@@ -244,11 +267,12 @@ def sync_copy(home: Path, from_uid: str, to_uid: str, selection: list[str] | Non
                         cleared += 1
                     except FileNotFoundError:
                         pass
-            note("同步完成：复制 %d 条 / 跳过 %d / 失败 %d，正文 %.1f MB，清缓存 %d"
-                 % (ok_n, skip_n, len(failed), byte_n / 1048576, cleared))
+            note("同步完成：复制 %d 条 / 覆盖重拷 %d 条 / 跳过 %d / 失败 %d，正文 %.1f MB，清缓存 %d"
+                 % (ok_n, overwritten, skip_n, len(failed), byte_n / 1048576, cleared))
             return {"ok": not failed, "sessions": ok_n, "spaces": len(sp_map),
                     "bytes": byte_n, "skipped": skip_n, "failed": failed,
-                    "backup": str(bpath), "cache_cleared": cleared}
+                    "backup": str(bpath), "cache_cleared": cleared,
+                    "overwritten": overwritten}
         finally:
             con.close()
     except Exception as e:  # noqa: BLE001

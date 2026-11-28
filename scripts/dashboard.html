@@ -311,6 +311,13 @@ border-radius:9px;padding:11px 16px;font-size:13px;box-shadow:0 8px 30px #0008;d
         <span class="dlg-opt-d" id="dlg-check-label"></span>
       </span>
     </label>
+    <label id="dlg-check2" class="dlg-opt" hidden>
+      <input type="checkbox" id="dlg-check2-box">
+      <span class="dlg-opt-txt">
+        <b class="dlg-opt-t" id="dlg-check2-title"></b>
+        <span class="dlg-opt-d" id="dlg-check2-label"></span>
+      </span>
+    </label>
     <div id="dlg-list" class="dlg-list" hidden>
       <div class="dlg-list-head">
         <label class="dlg-ck"><input type="checkbox" id="dlg-all"><span id="dlg-cnt"></span></label>
@@ -376,8 +383,9 @@ border-radius:9px;padding:11px 16px;font-size:13px;box-shadow:0 8px 30px #0008;d
         （复制不是转移，原账号任务保留；定时任务不复制；复制前整库备份）。可在列表里只选部分任务。</li>
         <li><b>记忆不会跟着走</b>：用户级记忆与云端画像按账号分开存放，切换后新账号是空记忆；
         项目目录下的 <code>.workbuddy/memory/</code> 属于工作区，换号后仍然共享。</li>
-        <li><b>已同步过的任务不会二次更新</b>：同一份任务再切一次会被跳过，旧账号后来新增的对话
-        不会补到副本里；需要刷新得先清掉同步账本里对应的记录。</li>
+        <li><b>已同步过的任务默认跳过</b>：同一份任务再切一次不会重复复制，旧账号后来新增的对话
+        也不会补到副本里。想把目标号的副本刷成最新？在「同步任务数据」下方勾选
+        <b>「覆盖之前同步过的副本」</b>——旧副本会被软删除后重新复制最新内容。</li>
         <li><b>切换失败</b>：提示信息会说明卡在哪一步（多为客户端关不掉）。可重试，或终端执行
         <code>python scripts/wb_accounts.py switch &lt;账号id&gt;</code>。</li>
       </ul>
@@ -386,7 +394,7 @@ border-radius:9px;padding:11px 16px;font-size:13px;box-shadow:0 8px 30px #0008;d
       <div class="help-qa"><b>页面提示「无法访问 / 无服务」？</b>
         <span>服务进程不在了。双击桌面 <code>WorkBuddy面板.vbs</code> 重启服务即可；重启电脑后会自动拉起，无需喊 AI（喊了也只多花积分）。</span></div>
       <div class="help-qa"><b>积分显示「—」或对不上？</b>
-        <span>「—」= 该号没有令牌通道，点「打开授权窗口」登录一次；数值差异多为实时消耗，刷新客户端后再对比。</span></div>
+        <span>刚打开面板时「—」多为查询和自动任务撞车，稍等片刻会自动补查；一直「—」= 该号没有令牌通道，点「打开授权窗口」登录一次。数值差异多为实时消耗，刷新客户端后再对比。</span></div>
       <div class="help-qa"><b>签到按钮灰色？</b>
         <span>当天已签（显示「已签到 ✓」），或该号通道未就绪——按提示先授权。</span></div>
       <div class="help-qa"><b>能同时登两个号吗？</b>
@@ -429,6 +437,7 @@ function askDlg(o){
     inp.hidden = true; inp.value = '';
   }
   const ckw = $('dlg-check'), ckb = $('dlg-check-box');
+  const ck2 = $('dlg-check2'), ck2b = $('dlg-check2-box');
   const hasList = !!(o.list && o.list.length);
   if (o.checkbox){
     ckw.hidden = false;
@@ -439,9 +448,20 @@ function askDlg(o){
     ckb.onchange = () => {
       ckw.classList.toggle('on', ckb.checked);
       if (hasList) $('dlg-list').hidden = !ckb.checked;
+      if (o.checkbox2 && o.checkbox2.needsMain) ck2.hidden = !ckb.checked;
     };
   } else {
     ckw.hidden = true; ckb.checked = false; ckw.classList.remove('on');
+  }
+  if (o.checkbox2 && (!o.checkbox2.needsMain || o.checkbox)){
+    ck2.hidden = !!o.checkbox2.needsMain && !ckb.checked;
+    ck2b.checked = o.checkbox2.checked === true;
+    $('dlg-check2-title').textContent = o.checkbox2.title || '选项';
+    $('dlg-check2-label').textContent = o.checkbox2.label || '';
+    ck2.classList.toggle('on', ck2b.checked);
+    ck2b.onchange = () => ck2.classList.toggle('on', ck2b.checked);
+  } else {
+    ck2.hidden = true; ck2b.checked = false; ck2.classList.remove('on');
   }
   if (hasList){
     dlgItems = o.list;
@@ -459,9 +479,10 @@ function askDlg(o){
   if (!o.input) setTimeout(() => $('dlg-ok').focus(), 40);
   return new Promise(res => { dlgResolve = res; });
 }
-let lastDlgCheck = false, lastDlgList = null, dlgItems = [], dlgSel = new Set();
+let lastDlgCheck = false, lastDlgOverwrite = false, lastDlgList = null, dlgItems = [], dlgSel = new Set();
 function closeDlg(val){
   lastDlgCheck = !!$('dlg-check-box').checked;
+  lastDlgOverwrite = lastDlgCheck && !!$('dlg-check2-box').checked;
   lastDlgList = dlgItems.length
     ? (dlgSel.size === dlgItems.length ? 'all' : Array.from(dlgSel))
     : null;
@@ -470,6 +491,7 @@ function closeDlg(val){
   if (r) r(val);
 }
 function dlgChecked(){ return lastDlgCheck; }
+function dlgOverwrite(){ return lastDlgOverwrite; }
 function dlgListSel(){ return lastDlgList; }
 function fmtSize(n){
   if (!n) return '0 B';
@@ -801,6 +823,14 @@ async function switchClient(id){
              (plan ? '' : '\n（任务列表读取失败，将按全部同步处理）'),
       checked: false
     },
+    checkbox2: {
+      needsMain: true,
+      title: '覆盖之前同步过的副本',
+      label: '之前同步过、之后又在原账号里聊过的任务，默认跳过（目标号保持旧副本）。' +
+             '勾上则把旧副本删除后重新复制最新内容——适合想把目标号的副本刷新到最新的场景。' +
+             '首次同步的任务不受影响；原账号数据始终不动。',
+      checked: false
+    },
     list: plan ? (plan.items || []) : null,
     okText: '退出并切换',
     cancelText: '取消'
@@ -808,7 +838,8 @@ async function switchClient(id){
   if (!ok) return;
   const useSync = dlgChecked();
   const r = await act('switch_client', {id, sync_tasks: useSync,
-    sync_selection: useSync ? dlgListSel() : null});
+    sync_selection: useSync ? dlgListSel() : null,
+    sync_overwrite: useSync ? dlgOverwrite() : false});
   const d = r.data || {};
   if (r.status === 200 && d.ok){
     S.switch_state = {state:'pending', id, label:name,

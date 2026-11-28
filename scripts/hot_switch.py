@@ -251,12 +251,14 @@ def _vault_uids(vault: Path, target_id: str) -> dict:
     return out
 
 
-def sync_tasks_copy(vault: Path, from_uid: str, to_uid: str, selection, progress=None) -> dict:
+def sync_tasks_copy(vault: Path, from_uid: str, to_uid: str, selection, progress=None,
+                    overwrite: bool = False) -> dict:
     """把当前号的任务数据「同步（复制）」一份给目标号。必须在客户端完全退出后调用。
 
     同步是复制不是转移：源账号的会话/分组一行不动，目标号新建副本（新会话 id、
     新正文文件）。selection=None 同步全部存活会话，否则只同步列表里的 id。
-    幂等：sync-ledger.json 记录已复制项，重复执行/中断重跑自动跳过。
+    幂等：sync-ledger.json 记录已复制项；overwrite=False 时重复执行自动跳过，
+    True 则把旧副本软删除后重拷最新内容。
     automations（定时任务）刻意不复制：与运行环境绑定，复制过去跑不了。
     """
     try:
@@ -264,7 +266,8 @@ def sync_tasks_copy(vault: Path, from_uid: str, to_uid: str, selection, progress
         import wb_accounts as W  # noqa: PLC0415
         import sync_tasks as S  # noqa: PLC0415
         return S.sync_copy(W.HOME, from_uid, to_uid, selection,
-                           ledger_path=W.HOME / "sync-ledger.json", progress=progress)
+                           ledger_path=W.HOME / "sync-ledger.json", progress=progress,
+                           overwrite=overwrite)
     except Exception as e:  # noqa: BLE001
         log("任务同步失败：%s: %s" % (type(e).__name__, e))
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
@@ -312,6 +315,9 @@ def main() -> int:
                     help="切换时把当前登录号的任务数据同步（复制）一份给目标号（需用户在面板确认）")
     ap.add_argument("--sync-selection", default="",
                     help='选择文件 JSON：{"mode":"all"} 或 {"ids":[...]}；缺省=全部')
+    ap.add_argument("--sync-overwrite", action="store_true",
+                    help="覆盖模式：把之前同步到目标号的副本软删除后重拷最新内容"
+                         "（默认跳过已同步过的会话）")
     ap.add_argument("--dry-run", action="store_true", help="只探测客户端与路径，不关闭不切换")
     a = ap.parse_args()
 
@@ -335,19 +341,24 @@ def main() -> int:
     # 同步任务数据：必须在关客户端前读当前 uid（switch 会用目标快照覆盖登录态文件）
     sync_res: dict | None = None
     sel = None  # None = 全部
+    sync_overwrite = bool(a.sync_overwrite)
     if a.sync_tasks:
         if a.sync_selection:
             try:
                 sd = json.loads(Path(a.sync_selection).read_text(encoding="utf-8"))
                 sel = None if sd.get("mode") == "all" else \
                     [x for x in (sd.get("ids") or []) if isinstance(x, str)]
+                # 选择文件里的 overwrite 优先（面板把两个选项都写在里面）
+                if isinstance(sd.get("overwrite"), bool):
+                    sync_overwrite = sd["overwrite"]
             except Exception as e:  # noqa: BLE001
                 log("读取同步选择失败（按全部处理）：%s" % e)
         uids = _vault_uids(vault, a.id)
-        log("待同步 uid：from=%s to=%s selection=%s" %
+        log("待同步 uid：from=%s to=%s selection=%s 模式=%s" %
             (uids.get("from_uid")[:8] + "…" if uids.get("from_uid") else "缺失",
              uids.get("to_uid")[:8] + "…" if uids.get("to_uid") else "缺失",
-             "全部" if sel is None else "%d 条" % len(sel)))
+             "全部" if sel is None else "%d 条" % len(sel),
+             "覆盖重拷" if sync_overwrite else "跳过已同步"))
         if not uids.get("from_uid") or not uids.get("to_uid"):
             sync_res = {"ok": False, "error": "无法确定同步双方 uid（登录态或索引缺失）"}
     ok, note = close_client(state, a.id)
@@ -368,7 +379,7 @@ def main() -> int:
         write_state(state, state="switching", id=a.id,
                     message="客户端已退出，正在同步（复制）任务数据…")
         sync_res = sync_tasks_copy(vault, uids["from_uid"], uids["to_uid"], sel,
-                                   progress=_prog)
+                                   progress=_prog, overwrite=sync_overwrite)
 
     log("开始写入登录态：switch %s" % a.id)
     write_state(state, state="switching", id=a.id, message="客户端已退出，正在写入目标账号登录态…")
@@ -387,9 +398,11 @@ def main() -> int:
     reopened = "" if a.no_relaunch else relaunch(exe)
     if sync_res:
         n_s, n_sp = sync_res.get("sessions") or 0, sync_res.get("spaces") or 0
+        n_ov = sync_res.get("overwritten") or 0
+        ov_part = ("，其中覆盖重拷 %d 条旧副本" % n_ov) if n_ov else ""
         if sync_res.get("ok"):
-            sync_note = ("已同步任务数据（复制）：%d 条会话、%d 个分组到新账号；原账号任务保留。"
-                         % (n_s, n_sp))
+            sync_note = ("已同步任务数据（复制）：%d 条会话、%d 个分组到新账号%s；原账号任务保留。"
+                         % (n_s, n_sp, ov_part))
         elif n_s:
             nf = len(sync_res.get("failed") or [])
             sync_note = ("任务数据部分同步：%d 条成功、%d 条失败；切换本身未受影响，"

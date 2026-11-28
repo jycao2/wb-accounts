@@ -396,7 +396,7 @@ def _wmi_spawn(args: list[str]) -> int | None:
 
 
 def spawn_hot_switch(acc_id: str, sync_tasks: bool = False,
-                     sync_selection=None) -> dict:
+                     sync_selection=None, sync_overwrite: bool = False) -> dict:
     """把「退出并切换」交给独立进程执行；本请求立刻返回，页面先看到进度。"""
     if not HOT.is_file():
         return {"ok": False, "error": "缺少 hot_switch.py，无法执行面板内切换"}
@@ -428,6 +428,7 @@ def spawn_hot_switch(acc_id: str, sync_tasks: bool = False,
             payload_sel = {"mode": "ids", "ids": sync_selection[:500]}
         else:
             return {"ok": False, "error": "sync_selection 必须是 \"all\" 或会话 id 数组"}
+        payload_sel["overwrite"] = bool(sync_overwrite)
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         sel_file.write_text(json.dumps(payload_sel, ensure_ascii=False), encoding="utf-8")
         args += ["--sync-selection", str(sel_file)]
@@ -871,7 +872,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, spawn_hot_switch(
                 aid, sync_tasks=bool((params or {}).get("sync_tasks")),
-                sync_selection=(params or {}).get("sync_selection")))
+                sync_selection=(params or {}).get("sync_selection"),
+                sync_overwrite=bool((params or {}).get("sync_overwrite"))))
             return
         if action == "sync_plan":
             # 任务同步选择列表：当前登录号的存活会话（只读，供勾选）

@@ -2,7 +2,7 @@
 name: wb-accounts
 display_name: WorkBuddy 多账号管家
 display_name_en: WorkBuddy Multi-Account Manager
-version: 1.1.0
+version: 1.12.0
 description: |
   Manage MULTIPLE WorkBuddy desktop accounts so the user never has to log in again.
   Two independent channels: (A) capture a snapshot of each account's login-state file
@@ -206,23 +206,34 @@ node 不可用时提示终端 fallback：`claim.py --snippet` 取凭据码 + `--
 **零成本打开方式（2026-11-13 起，用户明确要求）**：面板是纯本机服务，**打开它完全不需要 AI**，
 每次「让助手打开面板」都白花一轮积分。已提供三条自助路径：
 
-1. **常驻 + 书签（推荐）**：`bin/dashboard-keep.vbs` 用 pythonw 静默启动（`--no-browser`）。
-   面板 token 由 `dashboard.py` **首次运行自动生成并落盘**到
-   `~/.workbuddy/wb-accounts/dashboard-token.txt`，之后重启沿用（也可用 `WB_DASHBOARD_TOKEN` 覆盖）。
-   把这个 vbs 放进启动文件夹（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`）即登录自动起。
-   页面首次用 `?t=<token>` 打开时服务端种 `wbdash` HttpOnly cookie（1 年），
+1. **常驻 + 书签（推荐）**：`bin/dashboard-keep.vbs` 用 pythonw 静默启动（`--no-browser`）并设固定
+   token `WB_DASHBOARD_TOKEN`；已放入
+   `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\wb-accounts-dashboard.vbs`，登录即自动起。
+   页面首次用 `?t=<固定token>` 打开时服务端种 `wbdash` HttpOnly cookie（1 年），
    之后**直接开 `http://127.0.0.1:8765` 即可**（可书签），token 不必留在地址栏。
-2. **一步式（日常入口）**：双击 `bin/open-dashboard.vbs` —— 探测 8765 → 没在跑就静默启动 →
-   **轮询等端口就绪**（0.7s × 最多 90 次）→ 打开默认浏览器。路径与 Python 运行时都自动探测，
-   不需要改脚本；想放桌面就右键 → 发送到 → 桌面快捷方式。
-3. **临时看一次**：双击 `bin/dashboard.cmd`（前台控制台窗口，Ctrl+C 停止）。
-4. **手动建快捷方式**：位置填 `wscript.exe "<项目路径>\bin\open-dashboard.vbs"`（引号带上）。
+2. **手动启动**：双击 `bin/dashboard-keep.vbs`（无窗口、不弹浏览器），再点书签。
+3. **临时看一次**：双击 `bin/dashboard.cmd`（随机 token、自动开浏览器）。
+4. **一步式桌面启动器（2026-11-14，用户日常入口）**：`bin/open-dashboard.vbs` —— 先用
+   `MSXML2.XMLHTTP` 探测 `http://127.0.0.1:8765/`（能响应即算在跑，403 也算），没在跑就
+   静默启动服务（固定 token）并等 3.5s，**最后一定用默认浏览器打开面板**。
+   已在桌面放两个入口：`WorkBuddy面板.vbs`（同逻辑一步式副本）+ `WorkBuddy面板.url`
+   （InternetShortcut，双击直接开浏览器，vbs 被执行策略拦时的兜底）。
+   给它建快捷方式：右键 vbs → 发送到 → 桌面快捷方式；或手动新建快捷方式，位置填
+   `wscript.exe "C:\Users\Administrator\.workbuddy\skills\wb-accounts\bin\open-dashboard.vbs"`（引号带上）。
 
 **坑（2026-11-14 实测）**：双击 `dashboard-keep.vbs` 这类「只启动、`--no-browser`、不探测」的脚本，
 若服务已在运行，新实例会**静默退出**——用户看到的就是「双击没反应」。桌面入口必须用
 **一步式**（探测 + 启动 + 开浏览器）或配合 `.url`，不要把纯启动脚本直接当入口。
 助手侧建快捷方式受限：WMI `Win32_Process.Create`、`WScript.Shell` COM、`explorer <vbs>` 均被
 安全策略拦截——**指导用户手动创建**（发送到桌面快捷方式 / 新建快捷方式填 wscript.exe 命令行）。
+
+**坑（2026-11-15 二次实测，vbs 编码铁律）**：所有 `.vbs` **必须存成纯 ASCII + CRLF 换行**。
+用 Write 工具生成的文件默认是 UTF-8 无 BOM + LF——wscript 按本机 ANSI 解码且对 LF-only
+解析错乱，行号漂移后会把合法的 `Exit For` 报成「无效的 'exit' 语句（800A040F）」之类
+莫名其妙的编译错误。中文注释是重灾区。写完 vbs 后务必执行：
+`data.replace(b'\r\n',b'\n').replace(b'\n',b'\r\n')` 并 `data.decode('ascii')` 校验。
+（本次已把桌面 `WorkBuddy面板.vbs`、`bin/open-dashboard.vbs`、`bin/dashboard-keep.vbs`、
+启动文件夹副本、开源项目两个 vbs 全部重写为英文注释 + CRLF。）
 
 **坑（2026-11-15 实测，两处修复）**：vbs 固定 Sleep 3.5s 后开浏览器 → 「拒绝连接」。
 根因是 `dashboard.py` 旧版把自动采集 + 令牌续期（30~60s 网络请求）阻塞在 `make_server` 之前，
@@ -279,12 +290,12 @@ node 不可用时提示终端 fallback：`claim.py --snippet` 取凭据码 + `--
 - 清掉两个号目录下的 `sidebar-list-snapshot.json` 与 `startup-route.json`（纯缓存，
   客户端会重建，不清会出现幽灵条目/列表不全）；
 - `automations`（定时任务）**刻意不复制**：与运行环境绑定，复制过去跑不了；
-- **记忆不复制**：用户级 `~/.workbuddy/user-<uid>-personal/MEMORY.md` 与云端画像缓存
-  `~/.workbuddy/memory/<uid>_memory.md` 都按 uid 分目录/分文件存放，`sync_copy()` 完全不涉及，
-  切号后新号是空记忆。项目内 `.workbuddy/memory/` 属于工作区目录而非账号数据，任何账号打开
-  同一项目都读到同一份（共享，不是隔离）。用户问「记忆会不会一起过去」按此答复，不要含糊；
-- **已同步会话不会二次更新**：ledger 命中即跳过，源账号后来新增的消息不会补进副本。
-  需要刷新时先删 `sync-ledger.json` 里对应的 key 再同步一次（`automations` 仍不复制）；
+- **覆盖模式（2026-11-16 起）**：切换确认框「同步任务数据」下方有「覆盖之前同步过的副本」附加勾选
+  （默认不勾，面板经 `spawn_hot_switch(sync_overwrite=)` 写进选择文件 `{"overwrite":true}`，
+  CLI 等价 `hot_switch.py --sync-overwrite`）。默认（不勾）＝ ledger 命中即跳过；勾上＝ 把旧副本
+  **软删除**（`deleted_at=当前毫秒`，正文文件保留可找回）后重新复制最新内容，ledger 指向新副本，
+  完成横幅会注明「覆盖重拷 N 条」。适合「同步过之后又在原账号聊了几句，想把目标号副本刷新」；
+  首次同步的会话不受该选项影响，原账号数据任何模式下都一行不动；
 - 失败只记录、不阻断切换本身，结果写入 `state/hot-switch.json` 的 `sync` 字段并在
   完成横幅里如实显示（「已同步 N 条会话、M 个分组」或失败原因；部分失败会给出条数）。
 切错可回退：用 backups 里最近一份 `workbuddy-db-*.db` 覆盖回 `~/.workbuddy/workbuddy.db`
@@ -323,13 +334,13 @@ node 不可用时提示终端 fallback：`claim.py --snippet` 取凭据码 + `--
 6. `keepalive` 报 `refresh_failed` 说明该 RT 已被客户端重登吊销，让用户重新登录该账号后
    `refresh <id>` 或重新导入 RT，**不要**声称仍能免登录。
 
-## 两个积分池（最容易搞混）
+## 两个积分池（2026-11-13 实测，最容易搞混）
 
 | | **账户积分余额（总剩余积分）** | **活动积分(累计)** |
 |---|---|---|
-| 用户在哪看到 | 客户端账号页「总剩余积分」= 套餐基础积分 + 平台奖励积分（带小数，随使用实时下降） | Buddy 加油站签到页，整数（活动累计，与签到记录一致） |
+| 用户在哪看到 | 客户端账号页「总剩余积分」= 套餐基础积分 + 平台奖励积分（带小数，随使用实时下降） | Buddy 加油站签到页，整数（主号实测 2500） |
 | 接口 | `POST https://copilot.tencent.com/v2/billing/meter/get-user-resource` | `POST /v2/billing/meter/checkin-activity-status` 的 `data.total_credits` |
-| 取数口径 | **两段式**（2026-11-13 与客户端页面对齐）：平台奖励积分 = `CapacityType==1` 的 `CapacityRemainPrecise` 求和；套餐基础积分 = **其余类型的 `CycleCapacityRemainPrecise`**（本周期剩余）。**套餐的 `CapacityRemainPrecise` 是总量池（如 500），客户端不显示**，旧口径漏掉它就会「积分对不上」（旧口径只报平台奖励 1600，而客户端页面显示 1788.98） | 直接读字段 |
+| 取数口径 | **两段式**（2026-11-13 与客户端页面对齐）：平台奖励积分 = `CapacityType==1` 的 `CapacityRemainPrecise` 求和；套餐基础积分 = **其余类型的 `CycleCapacityRemainPrecise`**（本周期剩余）。**套餐的 `CapacityRemainPrecise` 是总量池（如 500），客户端不显示**，旧口径漏掉它就会「积分对不上」（4371 报 1600 而页面显示 1788.98） | 直接读字段 |
 | 认证 | **只认 Bearer**（令牌通道）；cookie 通道返回 401，代码容错为 `None` | Bearer / cookie 均可 |
 | 面板 | 「账户积分余额」，无令牌时显示「—」并标注「该号仅网页会话、无令牌通道」 | 「活动积分(累计)」，**0 也照常显示**（用 `!= null` 判断） |
 
@@ -384,23 +395,34 @@ node 不可用时提示终端 fallback：`claim.py --snippet` 取凭据码 + `--
   bytes 调 `.hexdigest()` 必抛 AttributeError，被扫描循环静默吞掉 → 此前所有「扫描未命中」
   结论全部无效。**教训：任何校验/派生函数必须先用已知密钥对拍自检，再用于扫描**；
   扫描循环里不要裸 `except: continue` 吞掉派生异常（只吞格式类异常）。
-- **首次使用后的典型状态**：`atrest.bin` 固化成功后，`token auto` 会让所有已采集的账号
-  免扫码续期（每个账号一条通道）；只有 cookie 通道的账号（`web_session=True`）仅能签到/查活动积分。
-  账户积分余额口径 = 平台奖励 + 套餐本周期剩余（见「两个积分池」表）。
-- **版本与变更历史**：见仓库 `CHANGELOG.md`（v1.11.0 起同步维护）。
-  两个关键坑保留在此，改代码前务必先读：
-  1. **`client_exe_path` 不能用 `Select -First 1`**：权限异常/僵尸进程的 Path 读不出来，
-     会误记成「exe 未找到」，导致切换后不自动重开——必须遍历取第一个可读路径。
-  2. **`dashboard.py` 必须先监听端口再做自动采集**：采集/续期要几十秒，若阻塞在
-     `make_server` 之前，双击启动器打开的浏览器会「拒绝连接」——采集放后台线程。
+- **当前本机状态（2026-11-13 18:30 实测）**：`atrest.bin` 已固化，`token auto` **3/3 就绪**——
+  主号 `acct-2031c`（refresh token，每日 09:00 保活）、`4371-6db68`（Bearer 可查账户积分余额）、
+  `web-a3641d20`（网页授权号，已从快照恢复出 Bearer）。三号均免扫码；当前全局网页凭据
+  `web-cred.json` 随 daily-claim 目录被删而丢失，cookie 通道需时用面板「打开授权窗口」重授权
+  （三号都有令牌，查余额/签到不受影响）。账户积分余额口径 = 平台奖励 + 套餐本周期剩余
+  （见「两个积分池」表）。
+- **v1.12.0 变更（2026-11-16）**：① `dashboard.py` 新增 `resolve_dashboard_token()` ——
+  token 解析优先级 `WB_DASHBOARD_TOKEN` > `~/.workbuddy/wb-accounts/dashboard-token.txt` >
+  新生成并落盘（`_persist_token`，chmod 600 尽力而为）；② 启动器**自己拼带 token 的链接**：
+  `bin/open-dashboard.vbs` 读 `dashboard-token.txt`，打开 `http://127.0.0.1:8765/?t=<token>`，
+  换浏览器/清 cookie 也不会再看到 403 JSON（裸地址仍 403 属正常防护）；
+  ③ 所有 `.vbs` 统一为**纯 ASCII 注释 + CRLF**（修 800A040F「无效的 'exit' 语句」假行号错误）。
+- **v1.11.0 变更（2026-11-15）**：① 面板右上角新增「📖 使用手册」按钮 + 说明弹窗
+  （`#help` 模态：定位/打开方式/账号管理/签到与积分口径/一键切换/FAQ/安全说明，
+  支持 ✕、点遮罩、Esc 关闭）；② `dashboard.py` 启动顺序改为**先监听端口、后采集**——
+  自动快照刷新与令牌续期移入后台守护线程，启动 JSON 立即输出（`auto_background: true`），
+  完成后补打 `{"background": true, "auto_capture": …, "auto_tokens": …}`；修复双击启动器后
+  浏览器「拒绝连接」；③ `bin/open-dashboard.vbs` 与桌面一步式启动器改为**轮询探测**
+  （0.7s 一次、最多 ~65s，403 也算已就绪）才开浏览器。
+- **v1.10.0 变更（2026-11-13）**：① `hot_switch.py` 用内核线程数判活（`live_client_pids`），
+  僵尸进程不再阻塞切换；`client_exe_path` 遍历取第一个可读路径，修复切换后不自动重开；
+  ② 面板「同步任务数据」**默认不勾选**；③ 面板支持 `WB_DASHBOARD_TOKEN` 固定 token +
+  `wbdash` cookie，配合 `bin/dashboard-keep.vbs`（已在启动文件夹）实现零积分自助打开；
+  ④ 依赖的 `workbuddy-daily-claim` 目录曾被删，已从编辑备份恢复并补回两段式积分口径
+  （**勿从市场重装覆盖**，市场无此技能且不含修复）。
 
 ## Resources
 
-- `install.cmd` / `install.ps1` —— **一键安装/升级**：把本技能与 `vendor/workbuddy-daily-claim`
-  复制到 `%USERPROFILE%\.workbuddy\skills\`（保留 `state\`），自动找 Python 并跑 `doctor`；
-  支持 `-SkillsRoot <dir>` 指定目录、`-SkipDoctor` 跳过自检。重复执行即升级。
-- `vendor/workbuddy-daily-claim/` —— 签到/积分依赖技能（市场无此技能），随仓库分发；
-  装到同级 `skills\workbuddy-daily-claim\` 后 `run-as <id> claim ...` 才可用。
 - @references/protocol-and-limits.md —— 客户端登录态结构、信封格式、refresh 网关、
   切换为何必须退出客户端、吊销问题与排错。
 - `scripts/wb_accounts.py` —— 保险库与两条通道的实现。
@@ -424,7 +446,7 @@ node 不可用时提示终端 fallback：`claim.py --snippet` 取凭据码 + `--
 
 **授权窗口里的号不在保险库时（capture-web，v1.7.0 起）**：用户在授权窗口登录了一个新号后，
 保险库里没有它的条目 → 面板看不到（面板只列保险库账号）。跑 `capture-web --json` 即按
-web-owner.json 的归属 uid 建档（id 形如 `web-<uid前8位>`，label 默认「网页号 xxxxxxxx」）。
+web-owner.json 的归属 uid 建档（id 形如 `web-a3641d20`，label 默认「网页号 xxxxxxxx」）。
 局限要如实说：无快照（不能切客户端）、无 Bearer（查不到账户积分余额，面板显示「—」），
 但签到/活动积分/派猫猫都可用（cookie 归属校验通过）。想补全通道：在客户端登录该号 →
 自动采集 + `token auto`（密钥已固化时全自动）。
@@ -445,6 +467,6 @@ web-owner.json 的归属 uid 建档（id 形如 `web-<uid前8位>`，label 默�
   会写出 HTTP 401 的无效凭据，校验不过就不落盘 → 面板一直「未配置」。
 - **普通浏览器里登录面板抓不到**：必须在面板「打开授权窗口」弹出的独立 profile 里登录。
 - **校验 401 ≠ 过期**：先看凭据是不是匿名态、是不是来自正确窗口，再看有效期。
-- 实测：同一台机器上不同账号的数据必须**严格分开**——cookie 通道能查到的活动积分/连续天数，
-  与令牌通道能查到的账户余额，不能串号（硬规则 8）；某号为 0 也可能是真实值，别当成失败。
+- 实测：4371 用其 cookie 查到活动积分 0 / 连续 0 天 / 今日未签到；主号用令牌通道查到
+  账户积分余额 520.21 / 活动积分 2500 / 连续 25 天。两号数据必须分开（硬规则 8）。
 - cookie 会话有效期未知，失效时重开授权窗口登录一次即可刷新。

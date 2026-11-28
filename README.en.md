@@ -53,6 +53,10 @@ the sidebar is populated, tasks open, and you can keep chatting.
 - **Copy, not move**: the source account is left byte-for-byte untouched, both sides keep a version;
 - Pick only what you need: the dialog lists every live task of the current account (all selected by
   default) with search and per-item toggles;
+- **Your call on overwrite vs skip**: previously synced sessions are skipped by default (the target
+  keeps its old copy); tick "overwrite previously synced copies" to soft-delete the old copies and
+  re-copy the latest content — handy when you chatted more in the source account after the last
+  sync. First-time syncs are unaffected either way;
 - The whole `workbuddy.db` is backed up to `wb-accounts/backups/` first; each session commits
   individually and a failure is recorded without aborting the switch.
 
@@ -68,7 +72,9 @@ Three boundaries worth knowing up front:
 
 One more gotcha: the sync is a **snapshot**. `sync-ledger.json` stores the "source session → new
 session" mapping, so re-running for the same session is skipped — later messages added in the old
-account are **not** topped up. Delete the matching ledger entries to sync that session again.
+account are **not** topped up. To refresh the target's copies, tick "overwrite previously synced
+copies" in the switch dialog (old copies are soft-deleted, then re-copied; the source stays
+untouched).
 
 ## Quick start
 
