@@ -320,10 +320,6 @@ border-radius:9px;padding:11px 16px;font-size:13px;box-shadow:0 8px 30px #0008;d
       <section class="card">
         <h2>TRAE 账号列表 <small id="trae-sub">切换 / 积分 / 签到</small></h2>
         <div class="stack" id="trae-accounts"><div class="empty">加载中…</div></div>
-        <div class="row">
-          <button id="trae-cap-btn">登记 TRAE 当前登录</button>
-          <button id="trae-refresh-btn">刷新</button>
-        </div>
       </section>
 
       <section class="card">
@@ -342,6 +338,7 @@ border-radius:9px;padding:11px 16px;font-size:13px;box-shadow:0 8px 30px #0008;d
         <div class="row">
           <button class="primary" id="trae-cap-btn2">采集当前登录的账号</button>
           <button id="trae-status-btn">先看当前是谁</button>
+          <button id="trae-refresh-btn">刷新</button>
         </div>
         <div class="sub" style="margin-top:9px">采集的是 TRAE 客户端此刻登录的号。要登记多个号：
         登录 A 号 → 采集；登录 B 号 → 再采集。</div>
@@ -1229,23 +1226,32 @@ const traeState = {}; // id -> {credits, checkin, loading}
 
 function traeCard(a){
   const st = traeState[a.id] || {};
-  const info = [];
-  info.push(a.region ? '区域 ' + esc(a.region) : '');
-  info.push(a.refresh_expired_at ? '凭据至 ' + esc(String(a.refresh_expired_at).slice(0, 10)) : '');
-  if (st.credits != null) info.push('余额 <b>' + esc(st.credits) + '</b>');
-  if (st.checkin != null) info.push(st.checkin ? '今日已签' : '今日未签');
-  const btn = (label, attrs, dis) =>
-    '<button class="mini" data-trae="' + attrs + '" data-tid="' + a.id + '"' +
-    (dis ? ' disabled' : '') + '>' + label + '</button>';
-  return '<div class="acc"><div class="acc-h"><b>' + esc(a.label) + '</b>' +
-    (a.current ? '<span class="tag">当前</span>' : '') +
-    '<span class="tag dim">' + esc(a.id) + '</span></div>' +
-    '<div class="acc-m">' + (info.filter(Boolean).join(' · ') || '&nbsp;') + '</div>' +
-    '<div class="row">' +
-    btn('查积分', 'credits') +
-    btn(st.checkin ? '已签' : '签到', 'checkin', st.checkin === true) +
-    btn('切换到此号', 'switch') +
-    btn('重命名', 'rename') + btn('移除', 'remove') +
+  const tags = [
+    a.current ? '<span class="tag cur">客户端当前</span>' : '',
+    a.region ? '<span class="tag">' + esc(a.region) + '</span>' : '',
+    a.refresh_expired_at ? '<span class="tag ok">凭据至 ' + esc(String(a.refresh_expired_at).slice(0, 10)) + '</span>' : '',
+    st.checkin === true ? '<span class="tag today">✓ 今日已签</span>' : ''
+  ].join('');
+  const btn = (label, op, cls, dis) =>
+    '<button class="mini' + (cls ? ' ' + cls : '') + '" data-trae="' + op +
+    '" data-tid="' + esc(a.id) + '"' + (dis ? ' disabled' : '') + '>' + label + '</button>';
+  return '<div class="acct ' + (a.current ? 'cur' : '') + '">' +
+    '<div class="acct-head"><div><div class="acct-title">' + esc(a.label) +
+    '<code>' + esc(a.id) + '</code></div><div class="tags">' + tags + '</div></div></div>' +
+    '<div class="meta">' +
+      '<span>UID <b>' + esc(a.uid || '—') + '</b></span>' +
+      '<span>区域 <b>' + esc(a.region || '—') + '</b></span>' +
+      '<span>采集 <b>' + esc((a.captured_at || '—').slice(0, 19)) + '</b></span>' +
+      '<span>凭据有效期 <b>' + esc(String(a.refresh_expired_at || '—').slice(0, 19)) + '</b></span>' +
+    '</div>' +
+    (st.credits != null ? '<div class="sub" style="margin:10px 0">账户积分余额：<b>' + esc(st.credits) + '</b></div>' : '') +
+    '<div class="ops">' +
+      btn('查积分', 'credits') +
+      (st.checkin === true ? btn('已签到 ✓', 'checkin', 'done', true)
+                           : btn('签到领积分', 'checkin', 'go')) +
+      (a.current ? btn('当前账号', 'switch', 'done', true)
+                 : btn('切换到此号', 'switch', 'sw')) +
+      btn('改别名', 'rename') + btn('移除', 'remove', 'danger') +
     '</div></div>';
 }
 
@@ -1313,12 +1319,6 @@ async function refreshTrae(){
   renderTrae();
 }
 
-$('trae-cap-btn').onclick = async () => {
-  const name = prompt('给这个 TRAE 账号起个名字（例如：主号 / 小号A）：', '');
-  if (!name) return;
-  await act('trae_capture', {label: name});
-  await refreshTrae();
-};
 $('trae-cap-btn2').onclick = async () => {
   const name = ($('trae-cap-label').value || '').trim();
   if (!name){ toast('请先填别名', 'err'); return; }
