@@ -150,8 +150,10 @@ python scripts\trae_switch.py checkin current status
 python scripts\trae_switch.py checkin current claim
 ```
 
-边界：登录信封（iCubeAuthInfo）只在本机解密，快照 DPAPI 加密落盘；不实现令牌刷新，
-凭据过期后回 TRAE 客户端重新登录再 capture；一个设备号每天只能签一个账号。
+边界：登录信封（iCubeAuthInfo）只在本机解密，快照 DPAPI 加密落盘。短时 accessToken 过期时
+自动用 refreshToken + 设备签名（ECDSA P-256）换新并回写快照；但 refreshToken 是轮换链——
+客户端登录其他账号时本会话可能被注销，届时该号需回 TRAE 重新登录再 capture。
+一个设备号每天只能签一个账号。
 
 ## 常用命令
 

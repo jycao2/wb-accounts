@@ -348,7 +348,8 @@ border-radius:9px;padding:11px 16px;font-size:13px;box-shadow:0 8px 30px #0008;d
         <h2>边界与安全</h2>
         <div class="sub" style="line-height:1.9">
           · 快照（含登录信封）DPAPI 加密落盘，绑定当前 Windows 用户，<b>不跨机器迁移</b>；<br>
-          · 不实现令牌刷新：refreshToken 有效期约半年，过期回 TRAE 重新登录再采集；<br>
+          · 令牌自动续期：短时 accessToken 过期时用 refreshToken + 设备签名自动换新并回写快照；
+            若 refreshToken 链已被客户端注销（如登录其他账号时被顶掉），该号需回 TRAE 重新登录再采集；<br>
           · 一个设备号每天只能签一个账号；签到被限流（9074）时稍后再试；<br>
           · 切换不动项目 / 会话 / 机器标识，切换前自动加密备份现场登录态，失败自动回滚；<br>
           · 积分与签到只访问官方域名（api.trae.cn），凭据绝不进网页。
@@ -1226,10 +1227,12 @@ const traeState = {}; // id -> {credits, checkin, loading}
 
 function traeCard(a){
   const st = traeState[a.id] || {};
+  const bad = !!st.error;
   const tags = [
     a.current ? '<span class="tag cur">客户端当前</span>' : '',
     a.region ? '<span class="tag">' + esc(a.region) + '</span>' : '',
-    a.refresh_expired_at ? '<span class="tag ok">凭据至 ' + esc(String(a.refresh_expired_at).slice(0, 10)) + '</span>' : '',
+    a.refresh_expired_at && !bad ? '<span class="tag ok">凭据至 ' + esc(String(a.refresh_expired_at).slice(0, 10)) + '</span>' : '',
+    bad ? '<span class="tag err">凭据失效</span>' : '',
     st.checkin === true ? '<span class="tag today">✓ 今日已签</span>' : ''
   ].join('');
   const btn = (label, op, cls, dis) =>
@@ -1244,11 +1247,14 @@ function traeCard(a){
       '<span>采集 <b>' + esc((a.captured_at || '—').slice(0, 19)) + '</b></span>' +
       '<span>凭据有效期 <b>' + esc(String(a.refresh_expired_at || '—').slice(0, 19)) + '</b></span>' +
     '</div>' +
-    (st.credits != null ? '<div class="sub" style="margin:10px 0">账户积分余额：<b>' + esc(st.credits) + '</b></div>' : '') +
+    (bad ? '<div class="sub" style="margin:10px 0;color:var(--err,#e5645f)">' + esc(st.error) + '<br>' +
+           '处理：在 TRAE 客户端登录此账号 → 点右侧「采集当前登录的账号」重新登记。</div>' :
+      st.credits != null ? '<div class="sub" style="margin:10px 0">账户积分余额：<b>' + esc(st.credits) + '</b></div>' : '') +
     '<div class="ops">' +
-      btn('查积分', 'credits') +
-      (st.checkin === true ? btn('已签到 ✓', 'checkin', 'done', true)
-                           : btn('签到领积分', 'checkin', 'go')) +
+      btn('查积分', 'credits', '', bad) +
+      (bad ? btn('签到领积分', 'checkin', '', true)
+           : (st.checkin === true ? btn('已签到 ✓', 'checkin', 'done', true)
+                                  : btn('签到领积分', 'checkin', 'go'))) +
       (a.current ? btn('当前账号', 'switch', 'done', true)
                  : btn('切换到此号', 'switch', 'sw')) +
       btn('改别名', 'rename') + btn('移除', 'remove', 'danger') +
@@ -1272,10 +1278,14 @@ function renderTrae(){
         b.disabled = false;
         const d = r.data || {};
         if (d.ok){
-          st2(id).credits = d.balance != null ? d.balance : (d.consumed + '/' + d.quota);
-          if (r.data.usage_summary || d.quota != null) st2(id).credits =
-            (d.balance != null ? d.balance : '—') + '（已用 ' + d.consumed + '/' + d.quota + '）';
-        } else st2(id).credits = null;
+          st2(id).error = null;
+          st2(id).credits = d.quota != null
+            ? (d.balance != null ? d.balance : '—') + '（已用 ' + d.consumed + '/' + d.quota + '）'
+            : (d.balance != null ? d.balance : null);
+        } else {
+          st2(id).credits = null;
+          st2(id).error = d.error || '查询失败';
+        }
         return renderTrae();
       }
       if (op === 'checkin'){
@@ -1283,7 +1293,12 @@ function renderTrae(){
         const r = await act('trae_checkin', {id, op: 'claim'});
         b.disabled = false;
         const d = r.data || {};
-        st2(id).checkin = !!d.checked_in;
+        if (d.ok){ st2(id).error = null; st2(id).checkin = true;
+          if (d.credits != null) toast('签到成功：+' + d.credits + ' 积分', 'ok');
+        } else {
+          st2(id).checkin = null;
+          st2(id).error = d.error || d.message || '签到失败';
+        }
         return renderTrae();
       }
       if (op === 'switch'){

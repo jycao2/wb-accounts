@@ -174,6 +174,39 @@ def _ark(s: list[int], w, word: int) -> list[int]:
     return [s[i] ^ w[word + i // 4][i % 4] for i in range(16)]
 
 
+def _sub_shift(s: list[int]) -> list[int]:
+    """SubBytes + ShiftRows（列主序，_inv_shift_sub 的逆）。"""
+    box = _sbox()
+    out = [0] * 16
+    for c in range(4):
+        for r in range(4):
+            out[((c - r) % 4) * 4 + r] = box[s[c * 4 + r]]
+    return out
+
+
+def _mix(s: list[int]) -> list[int]:
+    """MixColumns（列主序，_inv_mix 的逆）。"""
+
+    def g(a, b):
+        p = 0
+        for _ in range(8):
+            if b & 1:
+                p ^= a
+            hi = a & 0x80
+            a = ((a << 1) ^ 0x1B) & 255 if hi else (a << 1) & 255
+            b >>= 1
+        return p
+
+    out = []
+    for c in range(4):
+        a0, a1, a2, a3 = s[c * 4:c * 4 + 4]
+        out += [g(a0, 2) ^ g(a1, 3) ^ a2 ^ a3,
+                a0 ^ g(a1, 2) ^ g(a2, 3) ^ a3,
+                a0 ^ a1 ^ g(a2, 2) ^ g(a3, 3),
+                g(a0, 3) ^ a1 ^ a2 ^ g(a3, 2)]
+    return out
+
+
 def aes128_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
     """标准 AES-128-CBC 解密（InvCipher 顺序）。"""
     w = _expand(key)
@@ -204,11 +237,62 @@ def _decrypt_envelope(b64: str) -> bytes:
         raise ValueError("信封魔数不符（非 tc）")
     h = hashlib.sha512(buf[6:38]).digest()
     fh = hashlib.sha512(h + _SALT).digest()
-    pt = aes128_cbc_decrypt(fh[:16], fh[16:32], buf[38:])[64:]
+def _decrypt_envelope_parts(b64: str) -> dict:
+    """解开信封并保留结构：meta（key 派生因子）/ 64 字节明文头 / JSON 载荷。"""
+    import hashlib
+    buf = base64.b64decode(b64)
+    if buf[:2] != b"tc":
+        raise ValueError("信封魔数不符（非 tc）")
+    h = hashlib.sha512(buf[6:38]).digest()
+    fh = hashlib.sha512(h + _SALT).digest()
+    pt = aes128_cbc_decrypt(fh[:16], fh[16:32], buf[38:])
     pad = pt[-1] if pt else 0
+    body = pt[64:]
     if 1 <= pad <= 16:
-        return pt[:-pad]
-    return pt.rstrip(b"\x00").rstrip()
+        body = body[:-pad]
+    else:
+        body = body.rstrip(b"\x00").rstrip()
+    return {"meta": buf[:38], "header": pt[:64], "json": body}
+
+
+def _decrypt_envelope(b64: str) -> bytes:
+    return _decrypt_envelope_parts(b64)["json"]
+
+
+def aes128_cbc_encrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
+    """标准 AES-128-CBC 加密 + PKCS7 填充（Cipher 顺序，与解密互逆）。"""
+    w = _expand(key)
+    pad = 16 - len(data) % 16
+    data = data + bytes([pad]) * pad
+    out = bytearray()
+    prev = iv
+    for off in range(0, len(data), 16):
+        s = [a ^ b for a, b in zip(data[off:off + 16], prev)]
+        s = _sub_shift(_ark(s, w, 0))
+        for r in range(1, 10):
+            s = _mix(s)
+            s = _ark(s, w, 4 * r)
+            s = _sub_shift(s)
+        blk = bytes(_ark(s, w, 40))
+        out += blk
+        prev = blk
+    return bytes(out)
+
+
+def _encrypt_envelope(meta: bytes, header: bytes, payload: bytes) -> str:
+    """按原信封 meta（含 key 派生因子）重建信封，客户端可正常解开。"""
+    import hashlib
+    h = hashlib.sha512(meta[6:38]).digest()
+    fh = hashlib.sha512(h + _SALT).digest()
+    ct = aes128_cbc_encrypt(fh[:16], fh[16:32], header + payload)
+    return base64.b64encode(meta + ct).decode("ascii")
+
+
+def rebuild_auth_envelope(old_b64: str, new_auth: dict) -> str:
+    """用轮换后的新令牌 JSON 重建登录信封（保留 meta 与明文头）。"""
+    parts = _decrypt_envelope_parts(old_b64)
+    payload = json.dumps(new_auth, ensure_ascii=False).encode("utf-8")
+    return _encrypt_envelope(parts["meta"], parts["header"], payload)
 
 
 # SALT 来自客户端公开常量（A/B 两组按位异或），参考 MIT Trae-AutoCheckin
@@ -382,6 +466,250 @@ def token_of(acc: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 设备证明（ECDSA P-256）与 refreshToken 刷新
+# ---------------------------------------------------------------------------
+
+_P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+_P256_A = _P256_P - 3
+_P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+_P256_GX = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+_P256_GY = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
+
+
+def _ec_add(p1, p2):
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1 = p1
+    x2, y2 = p2
+    if x1 == x2 and (y1 + y2) % _P256_P == 0:
+        return None
+    lam = ((3 * x1 * x1 + _P256_A) * pow(2 * y1, -1, _P256_P) if p1 == p2
+           else (y2 - y1) * pow(x2 - x1, -1, _P256_P)) % _P256_P
+    x3 = (lam * lam - x1 - x2) % _P256_P
+    return (x3, (lam * (x1 - x3) - y1) % _P256_P)
+
+
+def _ec_mul(k, pt):
+    r = None
+    while k:
+        if k & 1:
+            r = _ec_add(r, pt)
+        pt = _ec_add(pt, pt)
+        k >>= 1
+    return r
+
+
+def _der_int(v: int) -> bytes:
+    b = v.to_bytes((v.bit_length() + 7) // 8 or 1, "big")
+    if b[0] & 0x80:
+        b = b"\x00" + b
+    return b"\x02" + bytes([len(b)]) + b
+
+
+def _der_tlv(buf: bytes, i: int):
+    tag = buf[i]
+    i += 1
+    n = buf[i]
+    i += 1
+    if n & 0x80:
+        k = n & 0x7F
+        n = int.from_bytes(buf[i:i + k], "big")
+        i += k
+    return tag, buf[i:i + n], i + n
+
+
+def _ec_scalar(pem: str) -> int:
+    """SEC1 EC PRIVATE KEY PEM → 私钥标量 d。"""
+    der = base64.b64decode("".join(l for l in pem.splitlines() if "-----" not in l))
+    _, body, _ = _der_tlv(der, 0)           # SEQUENCE
+    _, _, i = _der_tlv(body, 0)             # version
+    _, v, _ = _der_tlv(body, i)             # privateKey OCTET STRING
+    return int.from_bytes(v, "big")
+
+
+def ec_sign_p256(pem: str, msg: bytes) -> str:
+    """ECDSA P-256/SHA-256 签名，base64(DER)，低 s 归一化（与客户端一致）。"""
+    import hashlib
+    d = _ec_scalar(pem)
+    z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+    while True:
+        k = int.from_bytes(os.urandom(32), "big") % (_P256_N - 1) + 1
+        r = _ec_mul(k, (_P256_GX, _P256_GY))[0] % _P256_N
+        if not r:
+            continue
+        s = pow(k, -1, _P256_N) * (z + r * d) % _P256_N
+        if not s:
+            continue
+        if s > _P256_N // 2:
+            s = _P256_N - s
+        der = b"\x30" + bytes([len(_der_int(r) + _der_int(s))]) + _der_int(r) + _der_int(s)
+        return base64.b64encode(der).decode("ascii")
+
+
+def device_keys(variant: str | None = None) -> dict | None:
+    """从本机 storage.json 的 icube-dc 信封解出设备密钥（设备级，与账号无关）。"""
+    try:
+        det = detect_variant(variant)
+        data = read_storage(det["storage"])
+        did = device_id(data)
+        env = data.get("iCubeAuthInfo://icube-dc:%s" % did)
+        if not env:
+            return None
+        dev = json.loads(_decrypt_envelope(env).decode("utf-8"))
+        priv = (dev.get("privateKeyPEM") or "").strip()
+        pub = (dev.get("publicKeyPEM") or "").strip()
+        if not (priv and pub):
+            return None
+        return {"device_id": did, "priv": priv, "pub": pub,
+                "machine_id": (data.get("telemetry.machineId") or "").strip()}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def refresh_login(refresh_token: str, host: str, region: str,
+                  keys: dict) -> tuple[str, str, str]:
+    """用 refreshToken（v3 设备证明）换新 accessToken；refreshToken 同时轮换。
+
+    返回 (new_token, new_refresh_token, err)；成功时 err 为 "ok"。
+    注意：refreshToken 是轮换链，成功后旧值立即作废，必须回写快照。
+    """
+    if not keys:
+        return "", "", "缺少设备密钥（本机 TRAE 未登录过任何账号）"
+    path = "/trae/api/v3/oauth/ExchangeToken"
+    base = ("https://api.trae.com.cn" if (region or "").upper() != "CN"
+            else "https://api.trae.cn").rstrip("/")
+    ts = int(time.time())
+    nonce = os.urandom(16).hex()
+    for cid, pcode in (("ono9krqynydwx5", "IDE_PC"), ("en1oxy7wnw8j9n", "IDE_PC"),
+                       ("en1oxy7wnw8j9n", "SOLO_PC")):
+        canon = "\n".join(["POST", path, cid, refresh_token, str(ts), nonce])
+        proof = {"Timestamp": ts, "Nonce": nonce,
+                 "Signature": ec_sign_p256(keys["priv"], canon.encode("utf-8"))}
+        info = {"DeviceID": keys["device_id"], "MachineID": keys["machine_id"],
+                "PlatformCode": pcode, "DeviceType": "PC", "DeviceName": "PC",
+                "DeviceModel": "", "ClientVersion": "1.107.1",
+                "DevicePublicKey": keys["pub"], "DeviceBrand": "", "DeviceCPU": "",
+                "OSInfo": "Windows", "OSVersion": "10"}
+        body = json.dumps({"ClientID": cid, "ClientSecret": "",
+                           "RefreshToken": refresh_token, "DeviceInfo": info,
+                           "DeviceProof": proof, "IDEVersion": "1.107.1"})
+        req = urllib.request.Request(base + path, data=body.encode(), method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("x-cloudide-token", "")
+        req.add_header("User-Agent", "Trae/1.107.1")
+        try:
+            r = urllib.request.urlopen(req, timeout=25)
+            res = (json.loads(r.read().decode()) or {}).get("Result") or {}
+            nt, nrt = res.get("Token") or "", res.get("RefreshToken") or ""
+            if nt and nrt:
+                return nt, nrt, "ok"
+            return "", "", "响应缺少 Token/RefreshToken 字段"
+        except urllib.error.HTTPError as e:
+            txt = e.read().decode("utf-8", "replace")
+            code = ""
+            try:
+                code = (((json.loads(txt).get("ResponseMetadata") or {})
+                         .get("Error") or {}).get("Code")) or ""
+            except Exception:  # noqa: BLE001
+                pass
+            if code == "20101":
+                return "", "", ("refreshToken 已失效（客户端登录其他账号时该会话被注销，"
+                                "或已被轮换）——回 TRAE 登录此账号后重新登记")
+            if code in ("10101", "20403"):
+                continue  # 换下一组 ClientID×产品线再试
+            return "", "", "刷新失败 code=%s http=%s" % (code or "?", e.code)
+        except Exception as e:  # noqa: BLE001
+            return "", "", "%s: %s" % (type(e).__name__, e)
+    return "", "", "所有 ClientID 组合均被拒（token 与客户端产品线不匹配）"
+
+
+# ---------------------------------------------------------------------------
+# 统一调用入口：当前号读活数据，其他号过期自动刷新并回写快照
+# ---------------------------------------------------------------------------
+
+
+def _auth_err(d: dict) -> bool:
+    return d.get("code") in (4014, 401, 403) or d.get("http") in (401, 403)
+
+
+def _live_keys(variant: str | None) -> dict | None:
+    try:
+        det = detect_variant(variant)
+    except SystemExit:
+        return None
+    try:
+        keys = login_keys(read_storage(det["storage"]))
+    except Exception:  # noqa: BLE001
+        return None
+    return keys if STORAGE_KEY in keys else None
+
+
+def call_acc(vault: dict, acc: dict, kind: str, claim: bool = False,
+             variant: str | None = None) -> dict:
+    """积分 / 签到统一入口。
+
+    - 该号是客户端当前登录号：直接读 storage.json 活信封（客户端自己维护
+      refreshToken 轮换链，快照可能已落后）；活信封与快照不同时回写快照。
+    - 其他号：用快照令牌调用；遇到 4014 用 refreshToken 走 v3 设备签名刷新，
+      成功后重建登录信封回写快照（轮换链的新节点必须落在咱们这里）。
+    """
+    keys = _live_keys(variant)
+    live_auth = None
+    if keys:
+        try:
+            live_auth = decrypt_auth(keys[STORAGE_KEY])
+        except Exception:  # noqa: BLE001
+            live_auth = None
+    live_uid = str((live_auth or {}).get("userId") or "")
+    is_current = bool(live_uid) and live_uid == str(acc.get("uid"))
+
+    if is_current:
+        # 快照同步活信封（客户端轮换过 RT 时快照保持最新）
+        if keys[STORAGE_KEY] != acc["keys"].get(STORAGE_KEY):
+            acc["keys"][STORAGE_KEY] = keys[STORAGE_KEY]
+            acc["captured_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            save_vault(vault)
+        t = {"token": live_auth.get("token") or "",
+             "host": acc.get("host") or live_auth.get("host") or "",
+             "device_id": acc.get("device_id") or "", "region": acc.get("region") or "CN"}
+    else:
+        t = token_of(acc)
+
+    fn = (lambda tt: api_credits(tt)) if kind == "credits" \
+        else (lambda tt: api_checkin(tt, claim))
+    r = fn(t)
+    if not _auth_err(r):
+        return r
+
+    # 需要刷新；当前登录号且客户端正在运行时不抢链（让客户端自己续期）
+    if is_current:
+        spec = VARIANTS.get(acc.get("variant"), {})
+        if client_running(spec.get("exes", [])):
+            r["error"] = "登录态已过期且 TRAE 正在运行：打开一次 TRAE 让它自行续期后重试"
+            return r
+    auth = decrypt_auth(acc["keys"][STORAGE_KEY])
+    rt = auth.get("refreshToken") or ""
+    if not rt:
+        r["error"] = r.get("message") or "登录态失效且快照里没有 refreshToken"
+        return r
+    nt, nrt, err = refresh_login(rt, t.get("host") or "", t.get("region"), device_keys(variant))
+    if err != "ok":
+        r["error"] = err
+        return r
+    new_auth = dict(auth)
+    new_auth["token"] = nt
+    new_auth["refreshToken"] = nrt
+    acc["keys"][STORAGE_KEY] = rebuild_auth_envelope(acc["keys"][STORAGE_KEY], new_auth)
+    save_vault(vault)
+    t2 = dict(t, token=nt)
+    r2 = fn(t2)
+    r2["refreshed"] = True
+    return r2
+
+
+# ---------------------------------------------------------------------------
 # 官方 API（固定官方域名，不跟随重定向）
 # ---------------------------------------------------------------------------
 
@@ -425,6 +753,9 @@ def api_credits(t: dict) -> dict:
                  {"require_usage": True, "req_source": 1})
     if d.get("http") or d.get("error"):
         return {"ok": False, "error": d.get("error") or ("HTTP %s" % d.get("http"))}
+    code = d.get("code")
+    if code not in (0, None):
+        return {"ok": False, "code": code, "error": d.get("message") or "查询失败（code %s）" % code}
     bal = d.get("total_balance")
     usage = d.get("usage_summary") or {}
     return {"ok": True, "balance": bal,
@@ -443,8 +774,10 @@ def api_checkin(t: dict, claim: bool) -> dict:
         out.update(ok=True, checked_in=True, message="今日已签")
     elif code == 9074:
         out.update(ok=False, message="限流（9074），稍后再试")
+    elif code == 4014:
+        out.update(ok=False, checked_in=None, message="登录态失效")
     elif code in (1001, 1002):
-        out.update(ok=False, message="登录态失效：回 TRAE 重新登录后重新 capture")
+        out.update(ok=False, checked_in=None, message="登录态失效：回 TRAE 重新登录后重新 capture")
     return out
 
 
@@ -470,6 +803,20 @@ def do_switch(ref: str, close_running: bool = False, relaunch: bool = False,
         return {"ok": False, "error": "无法正常退出 TRAE 客户端，已中止（不强制杀进程）"}
 
     data = read_storage(det["storage"])
+    # 切走前回采：客户端运行期间可能轮换过 refreshToken，把现场最新登录键
+    # 同步回保险库，避免切走后快照里的 RT 链作废（这对将来再切回来至关重要）
+    try:
+        keys_now = login_keys(data)
+        if STORAGE_KEY in keys_now:
+            auth_now = decrypt_auth(keys_now[STORAGE_KEY])
+            aid_now = _acc_id(str(auth_now.get("userId") or ""))
+            old = vault["accounts"].get(aid_now)
+            if old is not None and old.get("keys") != keys_now:
+                old["keys"] = keys_now
+                old["captured_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                save_vault(vault)
+    except Exception:  # noqa: BLE001  回采失败不阻断切换
+        pass
     # 回滚备份：现场登录键（加密落盘）
     TRAE_DIR.mkdir(parents=True, exist_ok=True)
     backup = {"storage": str(det["storage"]), "keys": login_keys(data),
@@ -597,11 +944,12 @@ def main() -> None:
             else:
                 r = {"ok": False, "error": "未找到 TRAE 可执行文件，请手动启动"}
         elif cmd == "credits":
-            _, acc = resolve_account(rest[0] if rest else "current")
-            r = api_credits(token_of(acc))
+            vault, acc = resolve_account(rest[0] if rest else "current")
+            r = call_acc(vault, acc, "credits")
         elif cmd == "checkin":
-            _, acc = resolve_account(rest[0] if rest else "current")
-            r = api_checkin(token_of(acc), claim=(rest[1] if len(rest) > 1 else "status") == "claim")
+            vault, acc = resolve_account(rest[0] if rest else "current")
+            r = call_acc(vault, acc, "checkin",
+                         claim=(rest[1] if len(rest) > 1 else "status") == "claim")
         else:
             r = {"ok": False, "error": "未知命令：%s" % cmd}
     except SystemExit as e:
