@@ -791,6 +791,21 @@ def api_checkin(t: dict, claim: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _launch_exe(exe: Path) -> None:
+    """拉起 TRAE 客户端。
+
+    关键：剥掉 ELECTRON_RUN_AS_NODE / NODE_OPTIONS 再启动。本插件常驻在
+    Electron 宿主（如 WorkBuddy 终端/面板）里，进程会继承
+    ELECTRON_RUN_AS_NODE=1，若原样传给 Trae CN.exe，客户端会被当成纯
+    Node 解释器启动并在写日志前静默退出——表现为「切换成功但 TRAE 起不来」。
+    """
+    env = dict(os.environ)
+    for k in ("ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"):
+        env.pop(k, None)
+    subprocess.Popen([str(exe)], cwd=str(exe.parent), env=env,
+                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+
+
 def do_switch(ref: str, close_running: bool = False, relaunch: bool = False,
               dry_run: bool = False) -> dict:
     vault, acc = resolve_account(ref)
@@ -844,8 +859,7 @@ def do_switch(ref: str, close_running: bool = False, relaunch: bool = False,
     save_vault(vault)
     launched = False
     if relaunch and det["exe"]:
-        subprocess.Popen([str(det["exe"])], cwd=str(det["exe"].parent),
-                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        _launch_exe(det["exe"])
         launched = True
     return {"ok": True, "switched_to": acc["id"], "label": acc["label"],
             "rolled_back": False, "relaunched": launched,
@@ -972,8 +986,7 @@ def main() -> None:
         elif cmd == "open":
             det = detect_variant(opts.get("variant"))
             if det["exe"]:
-                subprocess.Popen([str(det["exe"])], cwd=str(det["exe"].parent),
-                                 creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+                _launch_exe(det["exe"])
                 r = {"ok": True, "launched": str(det["exe"])}
             else:
                 r = {"ok": False, "error": "未找到 TRAE 可执行文件，请手动启动"}
