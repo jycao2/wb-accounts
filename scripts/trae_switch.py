@@ -670,6 +670,11 @@ def call_acc(vault: dict, acc: dict, kind: str, claim: bool = False,
         if keys[STORAGE_KEY] != acc["keys"].get(STORAGE_KEY):
             acc["keys"][STORAGE_KEY] = keys[STORAGE_KEY]
             acc["captured_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                acc["refresh_expired_at"] = str(live_auth.get("refreshExpiredAt")
+                                                or acc.get("refresh_expired_at"))
+            except Exception:  # noqa: BLE001
+                pass
             save_vault(vault)
         t = {"token": live_auth.get("token") or "",
              "host": acc.get("host") or live_auth.get("host") or "",
@@ -880,13 +885,42 @@ def cmd_status(variant: str | None) -> dict:
 
 def cmd_list() -> dict:
     vault = load_vault()
+    # 以活信封为准：用户在客户端手动登录/换号时，保险库的 current 会过期。
+    # 顺带把当前登录号新鲜的登录键同步回快照（客户端维护的 RT 链是最新的）。
+    live_uid = ""
+    keys = _live_keys(None)
+    if keys:
+        try:
+            live_uid = str(decrypt_auth(keys[STORAGE_KEY]).get("userId") or "")
+        except Exception:  # noqa: BLE001
+            live_uid = ""
+    live_aid = _acc_id(live_uid) if live_uid else ""
+    if live_aid and live_aid in vault["accounts"]:
+        a = vault["accounts"][live_aid]
+        changed = False
+        if a.get("keys") != keys:
+            a["keys"] = keys
+            a["captured_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            changed = True
+        try:
+            re_exp = str(decrypt_auth(keys[STORAGE_KEY]).get("refreshExpiredAt") or "")
+            if re_exp and re_exp != a.get("refresh_expired_at"):
+                a["refresh_expired_at"] = re_exp
+                changed = True
+        except Exception:  # noqa: BLE001
+            pass
+        if vault.get("current") != live_aid:
+            vault["current"] = live_aid
+            changed = True
+        if changed:
+            save_vault(vault)
     items = []
     for aid, a in vault["accounts"].items():
         items.append({"id": aid, "label": a["label"], "variant": a["variant"],
                       "uid": _mask(a["uid"], 6), "email": _mask(a.get("email"), 3),
                       "region": a.get("region"), "captured_at": a.get("captured_at"),
                       "refresh_expired_at": a.get("refresh_expired_at"),
-                      "current": aid == vault.get("current")})
+                      "current": aid == live_aid or (not live_aid and aid == vault.get("current"))})
     return {"ok": True, "accounts": items, "count": len(items)}
 
 
