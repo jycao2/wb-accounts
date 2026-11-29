@@ -811,6 +811,18 @@ def do_switch(ref: str, close_running: bool = False, relaunch: bool = False,
     vault, acc = resolve_account(ref)
     det = detect_variant(acc.get("variant"))
     spec = VARIANTS[det["id"]]
+    # 切换前预检：目标快照必须能换出有效会话，否则切过去 TRAE 会判为登出、
+    # 清掉登录键，现场直接报废。预检复用 call_acc（credits）：目标号只是 AT
+    # 过期时会被顺手续期救活；已失效（1001/1002/4014 等）则拒绝切换。
+    # 网络类失败（无 code 的错误）不阻断切换，可用性优先。
+    if not dry_run:
+        pre = call_acc(vault, acc, "credits")
+        if not pre.get("ok") and (pre.get("code") in (1001, 1002)
+                                  or _auth_err(pre)):
+            return {"ok": False, "code": pre.get("code"),
+                    "error": "该账号的登录凭据已失效，切过去会被 TRAE 判为登出、"
+                             "清掉登录键。请先在 TRAE 客户端登录该账号，再回面板"
+                             "重新「采集」登记一次。"}
     running = client_running(spec["exes"])
     if running and not dry_run and not close_running:
         return {"ok": False, "error": "TRAE 正在运行（PID %s）。先退出客户端，"
