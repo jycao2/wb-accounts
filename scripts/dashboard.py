@@ -772,6 +772,10 @@ def run_tool(action: str, params: dict) -> dict:
                 argv.append("--sync-ids=" + ",".join(str(x) for x in ids))
             if params.get("sync_overwrite"):
                 argv.append("--sync-overwrite")
+    elif action == "trae_relogin":
+        argv += ["relogin", str(params.get("id") or "current")]
+    elif action == "trae_relogin_check":
+        argv += ["relogin-check"]
     elif action == "trae_rename":
         argv += ["rename", str(params.get("id") or ""), str(params.get("label") or "未命名")]
     elif action == "trae_remove":
@@ -787,6 +791,7 @@ def run_tool(action: str, params: dict) -> dict:
         return {"ok": False, "error": "未知 TRAE 操作：%s" % action}
     argv.append("--json")
     timeout = 300 if (action == "trae_task_list" or
+                      action == "trae_relogin" or
                       (action == "trae_switch" and params.get("sync_tasks"))) else 90
     try:
         r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",

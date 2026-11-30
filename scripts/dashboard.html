@@ -1224,6 +1224,7 @@ $('cmd-id').addEventListener('change', renderCommands);
 // ════════ TRAE 多账号 ════════
 let traeList = [];
 const traeState = {}; // id -> {credits, checkin, loading}
+let reloginTimer = null; // 重新登录轮询定时器（防止重复启动）
 
 function traeCard(a){
   const st = traeState[a.id] || {};
@@ -1248,15 +1249,17 @@ function traeCard(a){
       '<span>凭据有效期 <b>' + esc(String(a.refresh_expired_at || '—').slice(0, 19)) + '</b></span>' +
     '</div>' +
     (bad ? '<div class="sub" style="margin:10px 0;color:var(--err,#e5645f)">' + esc(st.error) + '<br>' +
-           '处理：在 TRAE 客户端登录此账号 → 点右侧「采集当前登录的账号」重新登记。</div>' :
+           '凭据已失效（在软件里登录别的号顶掉了它）。点「重新登录」后会自动打开 TRAE，' +
+           '你在软件里登录「' + esc(a.label) + '」一次，面板会自动采集，之后即可正常切换。</div>' :
       st.credits != null ? '<div class="sub" style="margin:10px 0">账户积分余额：<b>' + esc(st.credits) + '</b></div>' : '') +
     '<div class="ops">' +
       btn('查积分', 'credits', '', bad) +
       (bad ? btn('签到领积分', 'checkin', '', true)
            : (st.checkin === true ? btn('已签到 ✓', 'checkin', 'done', true)
                                   : btn('签到领积分', 'checkin', 'go'))) +
-      (a.current ? btn('当前账号', 'switch', 'done', true)
-                 : btn('切换到此号', 'switch', 'sw')) +
+      (bad ? btn('重新登录', 'relogin', 'go')
+           : (a.current ? btn('当前账号', 'switch', 'done', true)
+                        : btn('切换到此号', 'switch', 'sw'))) +
       btn('改别名', 'rename') + btn('移除', 'remove', 'danger') +
     '</div></div>';
 }
@@ -1300,6 +1303,30 @@ function renderTrae(){
           st2(id).error = d.error || d.message || '签到失败';
         }
         return renderTrae();
+      }
+      if (op === 'relogin'){
+        const go = await askDlg({
+          title: '重新登录「' + acc.label + '」？',
+          body: 'TRAE 规定一台设备同一时间只能登录一个号，在软件里登录新号会把旧号顶下线。\n' +
+                '点确定后会关闭 TRAE、清除本机登录态并打开授权窗口。\n' +
+                '你只需在软件里登录「' + acc.label + '」一次，面板检测到后会自动采集，之后就能正常切换了。\n' +
+                '（当前现场登录态已加密备份，可随时恢复）',
+          okText: '打开 TRAE 去登录',
+          cancelText: '取消'
+        });
+        if (!go) return;
+        b.disabled = true;
+        const r = await act('trae_relogin', {id});
+        b.disabled = false;
+        const d = r.data || {};
+        if (r.status === 200 && d.ok){
+          st2(id).error = null;
+          toast('已打开 TRAE，请在软件里登录「' + acc.label + '」，面板会自动完成后续步骤', 'ok');
+          startReloginWatch();
+        } else {
+          toast('启动重新登录失败：' + (d.error || ('HTTP ' + r.status)), 'err');
+        }
+        return;
       }
       if (op === 'switch'){
         // 找当前登录号（任务继承的源账号）
@@ -1379,6 +1406,41 @@ async function refreshTrae(){
   const r = await act('trae_list');
   traeList = (r.status === 200 && r.data && r.data.ok && r.data.accounts) || [];
   renderTrae();
+}
+
+// 重新登录轮询：每 4 秒检查一次，检测到目标号登录成功即自动采集并刷新
+function startReloginWatch(){
+  if (reloginTimer){ clearInterval(reloginTimer); reloginTimer = null; }
+  let ticks = 0;
+  reloginTimer = setInterval(async () => {
+    ticks++;
+    // 最多等 5 分钟
+    if (ticks > 75){ stopReloginWatch(); toast('等待登录超时，请在软件里登录后手动点「采集当前登录的账号」', 'err'); return; }
+    try {
+      const r = await act('trae_relogin_check');
+      const d = r.data || {};
+      if (d.state === 'done'){
+        stopReloginWatch();
+        toast('「' + (d.label || '账号') + '」登录成功，已自动采集，现在可以正常切换了', 'ok');
+        await refreshTrae();
+      } else if (d.state === 'mismatch'){
+        // 用户登了别的号：只提示一次，继续等
+        if (!window._reloginMismatchWarned){
+          window._reloginMismatchWarned = true;
+          toast('检测到当前登录的是「' + (d.live_uid || '另一个号') + '」，请改登目标账号', 'err');
+        }
+      } else if (d.state === 'idle' || d.state === 'error'){
+        stopReloginWatch();
+        if (d.error) toast('采集失败：' + d.error, 'err');
+      }
+      // pending：继续轮询
+    } catch(e){ /* 网络抖动，下次再试 */ }
+  }, 4000);
+}
+
+function stopReloginWatch(){
+  if (reloginTimer){ clearInterval(reloginTimer); reloginTimer = null; }
+  window._reloginMismatchWarned = false;
 }
 
 $('trae-cap-btn2').onclick = async () => {

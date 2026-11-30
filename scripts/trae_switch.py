@@ -15,7 +15,10 @@
 
 安全边界：
   * 快照经 crypto.seal（DPAPI）落盘，绑定当前 Windows 用户，不跨机器。
-  * 不实现 OAuth/刷新令牌；refreshExpiredAt 过期需回官方客户端重新登录再 capture。
+  * refreshToken 与签发设备强绑定（实测 20403 device not match），且服务端单设备
+    单会话：在客户端登录新号会注销同设备旧号会话，旧号快照随之失效且无法用任何
+    设备刷新——这是 TRAE 客户端+服务端联合限制，插件无法代登/绕过。故提供
+    relogin：清登录态→打开客户端让用户手动登录→检测命中后自动采集回快照。
   * 输出一律脱敏，token 只进保险库不进日志。
 
 命令：
@@ -27,6 +30,9 @@
   open                       启动客户端
   credits [id|current]       查积分余额
   checkin [id|current] status|claim   签到状态 / 领取
+  relogin <id>               一键重新登录：清空现场登录态→打开客户端让用户登录该号
+                             （挂 pending 标记，面板轮询 reloglin-check 自动采集）
+  relogin-check              检查重新登录是否完成；完成则自动 capture 回快照
 """
 from __future__ import annotations
 
@@ -941,6 +947,119 @@ def cmd_status(variant: str | None) -> dict:
     return out
 
 
+def _load_pending() -> dict:
+    """读取「等待用户在客户端重新登录」的任务标记。"""
+    try:
+        if STATE_FILE.is_file():
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _save_pending(p: dict) -> None:
+    TRAE_DIR.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _clear_pending() -> None:
+    try:
+        STATE_FILE.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def do_relogin(ref: str) -> dict:
+    """一键重新登录：清空现场登录态 → 拉起 TRAE 让用户登录目标号 → 挂 pending。
+
+    TRAE 的登录必须用户在客户端手动完成（扫码 / 账号密码），插件无法代登。
+    这里把能自动化的部分做完：关闭客户端、清空本机登录键（让 TRAE 显示未登录、
+    可以登录任意号）、记录目标账号，然后打开授权窗口。面板随后轮询
+    `relogin-check`，检测到活信封 uid 变成目标号即自动采集回快照。
+    """
+    vault, acc = resolve_account(ref)
+    det = detect_variant(acc.get("variant"))
+    spec = VARIANTS[det["id"]]
+
+    # 关闭客户端，避免它在我们清空登录键后把内存里的旧态写回
+    if client_running(spec["exes"]):
+        close_client(spec["exes"])
+
+    # 备份现场登录键（万一用户放弃登录，可恢复）
+    data = read_storage(det["storage"])
+    TRAE_DIR.mkdir(parents=True, exist_ok=True)
+    backup = {"storage": str(det["storage"]), "keys": login_keys(data),
+              "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    BACKUP_FILE.write_bytes(crypto.seal(json.dumps(backup, ensure_ascii=False)
+                                        .encode("utf-8")))
+
+    # 清空本机登录键：iCubeAuthInfo / iCubeServerData / iCubeEntitlementInfo
+    # 保留设备号 icube-dc 信封（设备身份与账号无关，客户端需要它）
+    for k in [k for k in data if k.startswith(LOGIN_PREFIXES) and "icube-dc" not in k]:
+        del data[k]
+    write_storage(det["storage"], data)
+
+    # 挂 pending：目标账号 id + 完整 uid，供面板轮询检测
+    _save_pending({"id": acc["id"], "uid": str(acc.get("uid") or ""),
+                   "label": acc.get("label") or "", "started_at": int(time.time()),
+                   "variant": det["id"]})
+
+    # 拉起授权窗口
+    launched = False
+    if det["exe"]:
+        _launch_exe(det["exe"])
+        launched = True
+    return {"ok": True, "id": acc["id"], "label": acc.get("label"),
+            "target_uid": _mask(str(acc.get("uid") or ""), 6),
+            "launched": launched,
+            "note": "已打开 TRAE，请在客户端登录「%s」；登录后面板会自动采集"
+                    % (acc.get("label") or "该账号")}
+
+
+def cmd_relogin_check(variant: str | None = None) -> dict:
+    """检查重新登录是否完成：活信封 uid == pending 目标 → 自动采集并清 pending。
+
+    返回 state: pending / done / idle / mismatch。
+    - pending：尚未登录目标号（或 TRAE 未登录）
+    - done：已检测到目标号并采集成功
+    - mismatch：活信封是另一个号（用户登错了），提示但不清除，等用户改登
+    """
+    p = _load_pending()
+    if not p.get("uid"):
+        return {"ok": True, "state": "idle"}
+    det = detect_variant(variant or p.get("variant"))
+    data = read_storage(det["storage"])
+    keys = login_keys(data)
+    if STORAGE_KEY not in keys:
+        return {"ok": True, "state": "pending", "target": p.get("label")}
+    try:
+        auth = decrypt_auth(keys[STORAGE_KEY])
+    except Exception:  # noqa: BLE001
+        return {"ok": True, "state": "pending", "target": p.get("label")}
+    live_uid = str(auth.get("userId") or "")
+    if live_uid != str(p.get("uid")):
+        return {"ok": True, "state": "mismatch", "target": p.get("label"),
+                "live_uid": _mask(live_uid, 6)}
+
+    # 命中目标：确认 token 有效（能查积分），再采集回快照
+    v = load_vault()
+    acc = v["accounts"].get(p["id"])
+    if not acc:
+        _clear_pending()
+        return {"ok": False, "state": "error", "error": "目标账号已从保险库移除"}
+    chk = call_acc(v, acc, "credits")
+    if not chk.get("ok") and _auth_err(chk):
+        # token 还没稳定（客户端刚登录还在初始化），让用户稍等再轮询
+        return {"ok": True, "state": "pending", "target": p.get("label"),
+                "note": "已检测到登录，等待令牌就绪"}
+    # 采集现场最新登录态（含客户端可能已轮换的 RT）
+    cap = capture_current(det["id"], acc.get("label") or "")
+    _clear_pending()
+    return {"ok": True, "state": "done", "id": p["id"],
+            "label": cap.get("label") or p.get("label"),
+            "credits": chk if chk.get("ok") else None}
+
+
 def cmd_list() -> dict:
     vault = load_vault()
     # 以活信封为准：用户在客户端手动登录/换号时，保险库的 current 会过期。
@@ -1040,6 +1159,10 @@ def main() -> None:
                 r = {"ok": True, "launched": str(det["exe"])}
             else:
                 r = {"ok": False, "error": "未找到 TRAE 可执行文件，请手动启动"}
+        elif cmd == "relogin" and rest:
+            r = do_relogin(rest[0])
+        elif cmd == "relogin-check":
+            r = cmd_relogin_check(opts.get("variant"))
         elif cmd == "credits":
             vault, acc = resolve_account(rest[0] if rest else "current")
             r = call_acc(vault, acc, "credits")
