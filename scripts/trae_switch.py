@@ -807,10 +807,20 @@ def _launch_exe(exe: Path) -> None:
 
 
 def do_switch(ref: str, close_running: bool = False, relaunch: bool = False,
-              dry_run: bool = False) -> dict:
+              dry_run: bool = False, sync_tasks: bool = False,
+              sync_ids=None, sync_overwrite: bool = False) -> dict:
     vault, acc = resolve_account(ref)
     det = detect_variant(acc.get("variant"))
     spec = VARIANTS[det["id"]]
+    # 任务继承：切换前（TRAE 仍运行）提取数据库密钥，关闭后密钥即从内存消失。
+    sync_key = None
+    if sync_tasks and not dry_run:
+        try:
+            import trae_tasks as TT
+            sync_key = TT._get_key()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "任务继承：无法提取 TRAE 数据库密钥（请确认 "
+                    "TRAE 正在运行）：%s: %s" % (type(e).__name__, e)}
     # 切换前预检：目标快照必须能换出有效会话，否则切过去 TRAE 会判为登出、
     # 清掉登录键，现场直接报废。预检复用 call_acc（credits）：目标号只是 AT
     # 过期时会被顺手续期救活；已失效（1001/1002/4014 等）则拒绝切换。
@@ -837,11 +847,14 @@ def do_switch(ref: str, close_running: bool = False, relaunch: bool = False,
     data = read_storage(det["storage"])
     # 切走前回采：客户端运行期间可能轮换过 refreshToken，把现场最新登录键
     # 同步回保险库，避免切走后快照里的 RT 链作废（这对将来再切回来至关重要）
+    from_uid = ""
     try:
         keys_now = login_keys(data)
         if STORAGE_KEY in keys_now:
             auth_now = decrypt_auth(keys_now[STORAGE_KEY])
-            aid_now = _acc_id(str(auth_now.get("userId") or ""))
+            live_uid = str(auth_now.get("userId") or "")
+            from_uid = live_uid
+            aid_now = _acc_id(live_uid)
             old = vault["accounts"].get(aid_now)
             if old is not None and old.get("keys") != keys_now:
                 old["keys"] = keys_now
@@ -869,13 +882,32 @@ def do_switch(ref: str, close_running: bool = False, relaunch: bool = False,
         return {"ok": False, "error": "写入后核验失败，已回滚现场登录态"}
     vault["current"] = acc["id"]
     save_vault(vault)
+
+    # 任务继承：TRAE 已关闭，安全改库。把现场号(from_uid)的会话复制到目标号。
+    sync_result = None
+    if sync_tasks and sync_key:
+        try:
+            import trae_tasks as TT
+            to_uid = str(acc.get("uid") or "")
+            if not from_uid or from_uid == to_uid:
+                sync_result = {"ok": False, "error": "源/目标账号相同或未识别现场账号，跳过任务继承"}
+            else:
+                sync_result = TT.sync_copy(from_uid, to_uid,
+                                           selection=sync_ids, overwrite=sync_overwrite,
+                                           key=sync_key)
+        except Exception as e:  # noqa: BLE001  任务继承失败不回滚登录态切换
+            sync_result = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
     launched = False
     if relaunch and det["exe"]:
         _launch_exe(det["exe"])
         launched = True
-    return {"ok": True, "switched_to": acc["id"], "label": acc["label"],
-            "rolled_back": False, "relaunched": launched,
-            "note": "备份已存 %s（加密）" % BACKUP_FILE.name}
+    out = {"ok": True, "switched_to": acc["id"], "label": acc["label"],
+           "rolled_back": False, "relaunched": launched,
+           "note": "备份已存 %s（加密）" % BACKUP_FILE.name}
+    if sync_result is not None:
+        out["task_sync"] = sync_result
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -992,9 +1024,15 @@ def main() -> None:
             save_vault(vault)
             r = {"ok": True}
         elif cmd == "switch" and rest:
+            sync_ids = None
+            if opts.get("sync-ids"):
+                sync_ids = [x for x in str(opts["sync-ids"]).split(",") if x]
             r = do_switch(rest[0], close_running=bool(opts.get("close-running")),
                           relaunch=bool(opts.get("relaunch")),
-                          dry_run=bool(opts.get("dry-run")))
+                          dry_run=bool(opts.get("dry-run")),
+                          sync_tasks=bool(opts.get("sync-tasks")),
+                          sync_ids=sync_ids,
+                          sync_overwrite=bool(opts.get("sync-overwrite")))
         elif cmd == "open":
             det = detect_variant(opts.get("variant"))
             if det["exe"]:

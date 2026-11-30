@@ -1302,11 +1302,58 @@ function renderTrae(){
         return renderTrae();
       }
       if (op === 'switch'){
-        const go = await askDlg({title: '切换 TRAE 到「' + acc.label + '」？',
-          body: '会先退出正在运行的 TRAE 客户端，写入该号登录态后再自动重启。切换前会自动备份现场登录态（加密）。确认继续？',
-          okText: '退出并切换'});
+        // 找当前登录号（任务继承的源账号）
+        const cur = traeList.find(x => x.current);
+        let plan = null;
+        if (cur){
+          try {
+            const pr = await act('trae_task_list', {ref: cur.id});
+            if (pr.status === 200 && (pr.data || {}).ok) plan = pr.data;
+          } catch(e){ /* 取不到列表仍按全部继承 */ }
+        }
+        const go = await askDlg({
+          title: '切换 TRAE 到「' + acc.label + '」？',
+          body: '· 会先退出正在运行的 TRAE 客户端，写入该号登录态后自动重启\n' +
+                '· 切换前自动备份现场登录态（加密）\n' +
+                '· 任务继承需解密改库，约 1–2 分钟，期间请勿关闭面板',
+          checkbox: {
+            title: '继承项目记忆（任务/会话）',
+            label: '把当前登录号「' + (cur ? cur.label : '—') + '」的 AI 会话/项目记忆复制一份到「' + acc.label +
+                   '」——是复制不是转移，原账号数据全部保留。勾选后默认全部继承，可在下方只选部分；' +
+                   '不勾选则不复制任何任务。（复制前整库备份）' +
+                   (plan ? '' : '\n（会话列表读取失败，将按全部继承处理）'),
+            checked: false
+          },
+          checkbox2: {
+            needsMain: true,
+            title: '覆盖之前继承过的副本',
+            label: '之前继承过、之后又在原账号里聊过的会话，默认跳过（目标号保持旧副本）。' +
+                   '勾上则把旧副本软删除后重新复制最新内容。原账号数据始终不动。',
+            checked: false
+          },
+          list: plan ? (plan.sessions || []).map(s => ({id:s.session_id, title:s.title,
+                    group:s.group, updated_at:s.updated_at_ms || (s.updated_at||0)*1000, size:s.size||0})) : null,
+          okText: '退出并切换',
+          cancelText: '取消'
+        });
         if (!go) return;
-        await act('trae_switch', {id, close_running: true, relaunch: true});
+        const useSync = dlgChecked();
+        const r = await act('trae_switch', {id, close_running: true, relaunch: true,
+          sync_tasks: useSync,
+          sync_ids: useSync ? dlgListSel() : null,
+          sync_overwrite: useSync ? dlgOverwrite() : false});
+        const d = r.data || {};
+        if (r.status === 200 && d.ok){
+          const ts = d.task_sync;
+          if (useSync && ts){
+            if (ts.ok) toast('切换完成，已继承 ' + (ts.sessions||0) + ' 个任务', 'ok');
+            else toast('切换完成，但任务继承失败：' + (ts.error||'未知'), 'err');
+          } else {
+            toast('TRAE 切换完成', 'ok');
+          }
+        } else {
+          toast('切换失败：' + (d.error || ('HTTP ' + r.status)), 'err');
+        }
         return refreshTrae();
       }
       if (op === 'rename'){

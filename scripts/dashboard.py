@@ -763,18 +763,34 @@ def run_tool(action: str, params: dict) -> dict:
             argv.append("--close-running")
         if params.get("relaunch"):
             argv.append("--relaunch")
+        if params.get("sync_tasks"):
+            argv.append("--sync-tasks")
+            ids = params.get("sync_ids")
+            if ids == "all" or ids is None or ids == "":
+                pass  # 全部，不传 --sync-ids
+            elif isinstance(ids, list) and ids:
+                argv.append("--sync-ids=" + ",".join(str(x) for x in ids))
+            if params.get("sync_overwrite"):
+                argv.append("--sync-overwrite")
     elif action == "trae_rename":
         argv += ["rename", str(params.get("id") or ""), str(params.get("label") or "未命名")]
     elif action == "trae_remove":
         argv += ["remove", str(params.get("id") or "")]
+    elif action == "trae_task_list":
+        # 列出指定账号的会话（供切换时勾选继承）；需 TRAE 运行时提密钥
+        # ref 可为账号 id（trae-xxx）或完整 uid
+        argv = [sys.executable, str(Path(__file__).resolve().parent / "trae_tasks.py")]
+        argv += ["list", str(params.get("ref") or params.get("uid") or ""), "--json"]
     elif action in TRAE_ARGV:
         argv += TRAE_ARGV[action]
     else:
         return {"ok": False, "error": "未知 TRAE 操作：%s" % action}
     argv.append("--json")
+    timeout = 300 if (action == "trae_task_list" or
+                      (action == "trae_switch" and params.get("sync_tasks"))) else 90
     try:
         r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=90)
+                           errors="replace", timeout=timeout)
         raw = redact((r.stdout or "").strip() or (r.stderr or "").strip())
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "TRAE 操作超时"}
